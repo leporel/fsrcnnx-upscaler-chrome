@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "scripts": {
+    "preview": "node tools/preview-server.mjs"
+  }
+}
