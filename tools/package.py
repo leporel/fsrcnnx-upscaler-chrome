@@ -33,7 +33,7 @@ def release_manifest() -> dict:
     """Remove development labels without changing the unpacked extension."""
     manifest = json.loads((EXTENSION_DIR / "manifest.json").read_text(encoding="utf-8"))
     for fields, key in ((manifest, "name"), (manifest["action"], "default_title")):
-        fields[key] = fields[key].replace(" (Dev)", "")
+        fields[key] = fields[key].replace(" (dev)", "")
     return manifest
 
 
