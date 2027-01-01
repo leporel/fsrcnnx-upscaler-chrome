@@ -124,11 +124,14 @@
   class Renderer {
     /**
      * @param {HTMLCanvasElement} canvas
-     * @param {{onFatal: (err: Error) => void}} callbacks - device loss or a GPU
-     *   validation error; the renderer is unusable afterwards
+     * @param {{onFatal: (err: Error) => void, scratch?: Array}} options - renderers
+     *   submitting sequentially on one queue can share intermediate feature planes
      */
-    constructor(canvas, { onFatal }) {
+    constructor(canvas, { onFatal, scratch }) {
       this.canvas = canvas;
+      this.scratch = scratch ?? [];
+      this.ownsScratch = !scratch;
+      this.cnnBindings = null;
       this.onFatal = onFatal;
       this.gpu = null;
       this.device = null;
@@ -247,15 +250,18 @@
       return this.layouts.get(key);
     }
 
-    /**
-     * Compiles all passes of a parsed mpv hook shader. Concurrent calls for the
-     * same id share one compilation.
-     * @param {string} modelId
-     * @param {Array<object>} hookPasses
-     */
-    loadModel(modelId, hookPasses) {
+    /** Decode a bundled model before compiling its GPU resources. */
+    static parseModel(modelId, source) {
+      if (FSRX.MODELS[modelId].family === 'liveactionsr') {
+        return { layers: FSRX.lumaWeights.liveAction(source) };
+      }
+      return FSRX.mpvHook.parseHookShader(source);
+    }
+
+    /** Concurrent requests share a compiled model with run() and destroy() methods. */
+    loadModel(modelId, data) {
       if (!this.models.has(modelId)) {
-        const pending = this.compileModel(hookPasses);
+        const pending = Array.isArray(data) ? this.compileModel(data) : FSRX.lumaCNN.compile(this.device, data);
         // A failed compile must not poison the cache for a later retry.
         pending.catch(() => this.models.delete(modelId));
         this.models.set(modelId, pending);
@@ -290,7 +296,10 @@
           binds: new CachedBindGroup(device, this.bindLayout(1, textures.length).group, this.fixedEntries(buffer)),
         };
       });
-      return { passes };
+      return {
+        run: (renderer, encoder, output, yuv) => renderer.runHooks(encoder, passes, output, yuv),
+        destroy() { for (const pass of passes) pass.buffer.destroy(); },
+      };
     }
 
     /**
@@ -315,7 +324,7 @@
      * @param {GPUTexture} source - any size; resampled to `srcW`×`srcH`
      * @param {{w: number, h: number}} output - full displayed frame size in
      *   device pixels (mpv's OUTPUT), used by WHEN conditions
-     * @param {{passes: Array<object>} | null} model - compiled model or null to bypass
+     * @param {{run: Function, destroy: Function} | null} model - compiled model or null to bypass
      * @param {number} sharpness
      * @param {{srcW: number, srcH: number, real?: boolean}} frame - source size;
      *   `real: false` marks an interpolated frame, which A/B never shows as original
@@ -331,7 +340,11 @@
         this.bound.clear();
         this.bound.set(LUMA, yuv);
         this.usedNames.clear();
-        const modelApplied = model ? this.runHooks(encoder, model.passes, output, yuv) : false;
+        const modelApplied = model ? model.run(this, encoder, output, yuv) : false;
+        if (this.cnnBindings && (!modelApplied || this.cnnBindings.network !== model)) {
+          this.cnnBindings = null;
+          if (this.ownsScratch) FSRX.lumaCNN.trimScratch(this.scratch, []);
+        }
         if (sharpness > 0) this.drawSharpen(encoder, sharpness);
         this.trimPool();
 
@@ -571,9 +584,11 @@
       if (!this.device) return;
       for (const pool of this.targetPool.values()) pool.forEach((t) => t.destroy());
       this.targetPool.clear();
+      this.cnnBindings = null;
+      if (this.ownsScratch && this.scratch.length) FSRX.lumaCNN.trimScratch(this.scratch, []);
       for (const pending of this.models.values()) {
         pending
-          .then(({ passes }) => passes.forEach((pass) => pass.buffer.destroy()))
+          .then((model) => model.destroy())
           .catch(() => { /* compile failure was already reported by the session */ });
       }
       this.models.clear();

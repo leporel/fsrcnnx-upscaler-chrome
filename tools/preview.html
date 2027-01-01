@@ -1,246 +1,79 @@
 <!doctype html>
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FSRCNNX A/B preview</title>
-<style>
-  body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr);
-    grid-template-columns: minmax(0, 1fr); background: #10131a; color: white; font: 15px system-ui; color-scheme: dark; }
-  header, fieldset { display: flex; align-items: center; gap: 10px 20px; padding: 12px 16px; flex-wrap: wrap; }
-  fieldset { margin: 0; border: 0; min-width: 0; max-height: 40dvh; overflow: auto; }
-  header { padding: 0; width: 100%; }
-  label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-  input[type=range] { accent-color: #5eead4; margin: 0; }
-  button:enabled { color: #5eead4; }
-  strong { color: #5eead4; }
-  input, select { max-width: 100%; }
-  button, select, input::file-selector-button { padding: 6px 10px; background: #202734; color: white;
-    border: 1px solid #414a59; border-radius: 6px; cursor: pointer; }
-  output { color: #b7c1d1; font-variant-numeric: tabular-nums; }
-  main { display: flex; align-items: center; justify-content: center; background: #080a0e; }
-  canvas { max-width: 100%; max-height: 100%; min-width: 0; object-fit: contain;
-    cursor: ew-resize; touch-action: none; user-select: none; }
-  canvas:focus-visible { outline: 2px solid #5eead4; outline-offset: -2px; }
-</style>
-<fieldset disabled>
-  <header>
-    <strong>FSRCNNX ×2</strong>
-    <label>Preset <select id="preset"></select></label>
-    <button type="button">Reset preset</button>
-    <input type="file" accept="image/*" aria-label="Source image">
-    <output id="status">Preparing WebGPU…</output>
-  </header>
-  <label>Model <select id="model"></select></label>
-  <label>Sharpness <input type="range" id="sharpness" min="0" max="1" step="0.05"></label>
-  <label>Anti-ringing <input type="range" id="antiring" min="0" max="1" step="0.05"></label>
-  <label>Final scaling <select id="scaler"></select></label>
-</fieldset>
+<title>FSRCNNX · Video comparison</title>
+<link rel="stylesheet" href="preview/preview.css">
+<header>
+  <div class="bar">
+    <strong>FSRCNNX <span> / </span> A/B</strong>
+    <input id="file" type="file" accept="image/*,video/*" aria-label="Open local video or image" disabled>
+    <output id="status" role="status">Preparing WebGPU…</output>
+    <label>Target
+      <select id="target">
+        <option value="24">24 fps</option>
+        <option value="25">25 fps</option>
+        <option value="30">30 fps</option>
+        <option value="50">50 fps</option>
+        <option value="60" selected>60 fps</option>
+        <option value="120">120 fps</option>
+      </select>
+    </label>
+    <button id="anime" title="FSRCNNX 16 Anime vs ArtCNN C4F32" disabled>Anime</button>
+    <button id="film" title="FSRCNNX 16 vs LiveActionSR Quality" disabled>Live action</button>
+    <button id="swap" disabled>Swap A ↔ B</button>
+    <button id="toggle" aria-expanded="true" aria-controls="panels">Hide settings</button>
+  </div>
+  <div id="panels"></div>
+  <template id="panel">
+    <fieldset disabled>
+      <div class="row">
+        <b class="badge"></b>
+        <label>Preset <select name="preset"></select></label>
+        <label class="model">Model <select name="model"></select></label>
+        <button type="button">Reset</button>
+      </div>
+      <div class="row tuning">
+        <label>Sharpness <input name="sharpness" type="range" min="0" max="1" step="0.05"><output></output></label>
+        <label>Anti-ringing <input name="antiring" type="range" min="0" max="1" step="0.05"><output></output></label>
+        <label>Scaling <select name="scaler"></select></label>
+      </div>
+      <div class="timing">
+        <output class="duration" aria-live="off">Measuring…</output>
+        <meter min="0" max="1" value="0" aria-label="Frame budget used"></meter>
+        <span class="budget"></span>
+      </div>
+    </fieldset>
+  </template>
+</header>
 <main>
-  <canvas role="slider" tabindex="0" aria-label="Original image percentage"
-    aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></canvas>
+  <div id="stage" hidden>
+    <canvas id="a"></canvas>
+    <canvas id="b"></canvas>
+    <span id="left"></span><span id="right"></span>
+    <div id="split" role="slider" tabindex="0" aria-label="Side A percentage"
+      aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></div>
+  </div>
 </main>
+<footer hidden>
+  <video hidden muted loop playsinline></video>
+  <button id="play">Play</button>
+  <input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="Seek video">
+  <output id="time"></output>
+  <select id="speed" aria-label="Playback speed">
+    <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+    <option value="1" selected>1×</option><option value="2">2×</option>
+  </select>
+  <button id="sound">Unmute</button>
+  <output id="fps"></output>
+</footer>
 <script src="../extension/src/shared/settings.js"></script>
 <script src="../extension/src/content/mpv-hook.js"></script>
 <script src="../extension/src/content/gpu.js"></script>
 <script src="../extension/src/content/wgsl-passes.js"></script>
 <script src="../extension/src/content/wgsl-hook.js"></script>
+<script src="../extension/src/content/luma-weights.js"></script>
+<script src="../extension/src/content/luma-cnn.js"></script>
 <script src="../extension/src/content/renderer.js"></script>
-<script>
-const canvas = document.querySelector('canvas');
-const ctx = canvas.getContext('2d', { alpha: false });
-const controls = document.querySelector('fieldset');
-const file = controls.querySelector('input[type=file]');
-const message = document.getElementById('status');
-const presets = document.getElementById('preset');
-const reset = controls.querySelector('button');
-const fields = controls.querySelectorAll('select:not(#preset), input[type=range]');
-for (const [id, options] of Object.entries({ preset: FSRX.PRESETS, model: FSRX.MODELS, scaler: FSRX.SCALERS })) {
-  const select = document.getElementById(id);
-  for (const [key, option] of Object.entries(options)) select.add(new Option(option.label ?? option, key));
-}
-const custom = new Option('Custom', FSRX.CUSTOM_PRESET);
-custom.disabled = true;
-presets.add(custom);
-let basePreset = 'anime';
-let settings = FSRX.applyPreset(FSRX.DEFAULT_SETTINGS, basePreset);
-const models = new Map();
-const gpuCanvas = canvas.cloneNode();
-const renderer = new FSRX.Renderer(gpuCanvas, { onFatal: fail });
-const source = document.createElement('canvas');
-const layout = { crop: { x: 0, y: 0, w: 1, h: 1 } };
-let split = 0.5;
-let comparisonFrame = 0;
-
-function fail(error) {
-  message.textContent = error.message;
-}
-
-async function loadModel(id) {
-  if (models.has(id)) return models.get(id);
-  const response = await fetch('../extension/shaders/' + FSRX.MODELS[id].file);
-  if (!response.ok) throw new Error('Shader unavailable · ' + response.status);
-  const model = await renderer.loadModel(id, FSRX.mpvHook.parseHookShader(await response.text()));
-  models.set(id, model);
-  return model;
-}
-
-function label(x, width, letter, title, color) {
-  ctx.fillStyle = 'rgba(11, 18, 30, .87)';
-  ctx.beginPath();
-  ctx.roundRect(x, 24, width, 48, 12);
-  ctx.fill();
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.roundRect(x + 8, 32, 32, 32, 7);
-  ctx.fill();
-  ctx.font = 'bold 18px Arial';
-  ctx.fillStyle = '#101826';
-  ctx.fillText(letter, x + 24, 49);
-  ctx.fillStyle = 'white';
-  ctx.fillText(title, x + (width + 40) / 2, 49);
-}
-
-function drawComparison() {
-  renderer.composite(layout, { ...settings, split });
-  const x = canvas.width * split, y = canvas.height / 2;
-  ctx.drawImage(gpuCanvas, 0, 0);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.strokeStyle = 'white';
-  ctx.lineWidth = 3;
-  ctx.fillStyle = '#142031';
-  ctx.beginPath();
-  ctx.moveTo(x, 0);
-  ctx.lineTo(x, canvas.height);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(x, y, 24, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-  for (const sign of [-1, 1]) {
-    ctx.beginPath();
-    ctx.moveTo(x + sign * 5, y - 7);
-    ctx.lineTo(x + sign * 12, y);
-    ctx.lineTo(x + sign * 5, y + 7);
-    ctx.stroke();
-  }
-  if (x > 24 + 144) label(24, 144, 'A', 'Original', '#e3eaf4');
-  if (canvas.width - x > 24 + 192) label(canvas.width - 192 - 24, 192, 'B', 'FSRCNNX ×2', '#5eead4');
-}
-
-function setSplit(value) {
-  const next = Math.max(0, Math.min(1, value));
-  if (next === split || !renderer.processed) return;
-  split = next;
-  canvas.setAttribute('aria-valuenow', String(Math.round(split * 100)));
-  if (comparisonFrame) return;
-  comparisonFrame = requestAnimationFrame(() => {
-    comparisonFrame = 0;
-    try {
-      drawComparison();
-    } catch (error) {
-      fail(error);
-    }
-  });
-}
-
-function moveDivider(event) {
-  if (!canvas.hasPointerCapture(event.pointerId)) return;
-  const { left, width } = canvas.getBoundingClientRect();
-  if (width > 0) setSplit((event.clientX - left) / width);
-}
-
-canvas.onpointerdown = (event) => {
-  if (!event.isPrimary || event.button !== 0) return;
-  canvas.setPointerCapture(event.pointerId);
-  moveDivider(event);
-};
-canvas.onpointermove = canvas.onpointerup = moveDivider;
-canvas.onkeydown = (event) => {
-  const step = event.shiftKey ? 0.1 : 0.01;
-  const positions = { ArrowLeft: split - step, ArrowRight: split + step, Home: 0, End: 1 };
-  if (!Object.hasOwn(positions, event.key)) return;
-  event.preventDefault();
-  setSplit(positions[event.key]);
-};
-
-function render(preset, model) {
-  const { width, height } = source;
-  canvas.width = gpuCanvas.width = width * 2;
-  canvas.height = gpuCanvas.height = height * 2;
-  const result = renderer.process(renderer.uploadVideo(source), { w: gpuCanvas.width, h: gpuCanvas.height },
-    model, preset.sharpness, { srcW: width, srcH: height });
-  drawComparison();
-  if (!result.modelApplied || result.lumaW !== gpuCanvas.width || result.lumaH !== gpuCanvas.height) {
-    throw new Error('Expected a 2× model output');
-  }
-  message.textContent = `${width} × ${height} → ${canvas.width} × ${canvas.height}`;
-}
-
-async function readSource() {
-  const image = new Image();
-  const blob = file.files[0];
-  image.src = blob ? URL.createObjectURL(blob) : '../test.png';
-  try {
-    await image.decode();
-    source.videoWidth = source.width = image.naturalWidth;
-    source.videoHeight = source.height = image.naturalHeight;
-    source.getContext('2d', { alpha: false }).drawImage(image, 0, 0);
-  } finally {
-    if (blob) URL.revokeObjectURL(image.src);
-  }
-}
-
-let pendingFrame = 0;
-async function refresh() {
-  cancelAnimationFrame(pendingFrame);
-  if (!source.videoWidth || !models.has(settings.model)) {
-    controls.disabled = true;
-    message.textContent = 'Preparing ' + FSRX.MODELS[settings.model].label + '…';
-  }
-  try {
-    if (!source.videoWidth) await readSource();
-    render(settings, await loadModel(settings.model));
-  } catch (error) {
-    fail(error);
-  } finally {
-    controls.disabled = false;
-  }
-}
-
-function syncControls() {
-  presets.value = settings.preset;
-  reset.disabled = settings.preset === basePreset;
-  for (const field of fields) {
-    field.value = settings[field.id];
-    if (field.type === 'range') field.nextElementSibling.value = field.valueAsNumber.toFixed(2);
-  }
-}
-
-function choosePreset(id) {
-  basePreset = id;
-  settings = FSRX.applyPreset(settings, id);
-  syncControls();
-  return refresh();
-}
-
-for (const field of fields) {
-  if (field.type === 'range') {
-    const value = document.createElement('output');
-    value.htmlFor.add(field.id);
-    field.after(value);
-  }
-  field.oninput = () => {
-    settings = FSRX.sanitizeSettings({ ...settings, [field.id]: field.value });
-    syncControls();
-    pendingFrame = requestAnimationFrame(refresh);
-  };
-}
-file.onchange = () => {
-  source.videoWidth = 0;
-  return refresh();
-};
-presets.onchange = () => choosePreset(presets.value);
-reset.onclick = () => choosePreset(basePreset);
-syncControls();
-renderer.init().then(() => refresh()).catch(fail);
-</script>
+<script type="module" src="preview/preview.mjs"></script>
+</html>

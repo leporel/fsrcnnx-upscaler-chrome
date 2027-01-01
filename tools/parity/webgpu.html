@@ -29,6 +29,7 @@
     const frame = { srcW: SRC_W, srcH: SRC_H };
     const models = { none: null };
     for (const [id, m] of Object.entries(FSRX.MODELS)) {
+      if (!m.file.endsWith('.glsl')) continue;
       const t0 = performance.now();
       models[id] = await r.loadModel(id, FSRX.mpvHook.parseHookShader(SHADERS[m.file]));
       harness.log(`compiled ${id} in ${Math.round(performance.now() - t0)} ms`);

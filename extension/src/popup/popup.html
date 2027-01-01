@@ -67,11 +67,15 @@
 
     <section class="block needs-upscale">
       <div class="block-head">
-        <h2 title="Готовые наборы: модель нейросети, резкость, подавление ореолов и итоговое масштабирование.">Пресет</h2>
+        <div class="setting-name">
+          <h2>Пресет</h2>
+          <span class="custom-preset" id="customPreset" hidden>Свой</span>
+          <button type="button" class="model-help" aria-label="Как выбрать модель" aria-describedby="modelTip">?</button>
+        </div>
         <span class="scope" id="scope" title="Где сохраняются настройки: общие или только для этого сайта">Общие</span>
       </div>
       <div class="segmented" id="presets" role="radiogroup" aria-label="Пресет"></div>
-      <p class="hint muted" id="presetHint"></p>
+      <p class="hint muted" id="presetHint" aria-live="polite"></p>
     </section>
 
     <section class="card toggles">
@@ -92,10 +96,10 @@
     </section>
 
     <section class="card toggles">
-      <label class="row" title="Нейросеть FSRCNNX увеличивает видео в 2 раза и дорисовывает детали, затем картинка подгоняется под размер плеера. Видео 1440p и больше (по короткой стороне) не увеличивается: деталей в нём и так достаточно. Если выключить, видео просто масштабируется, а удвоение кадров (если включено) работает отдельно.">
+      <label class="row" title="Выбранная нейросеть увеличивает видео в 2 раза, затем картинка подгоняется под размер плеера. Видео 1440p и больше (по короткой стороне) не увеличивается. Если выключить, видео просто масштабируется, а удвоение кадров работает отдельно.">
         <span>
           <span class="row-title">Увеличение нейросетью</span>
-          <span class="row-hint muted">Чётче детали (FSRCNNX)</span>
+          <span class="row-hint muted">Модель выбирается в «Дополнительно»</span>
         </span>
         <span class="switch"><input type="checkbox" id="upscale"><span class="track"><span class="thumb"></span></span></span>
       </label>
@@ -120,8 +124,11 @@
         <span>Дополнительно</span>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10l4 4 4-4"/></svg>
       </summary>
-      <div class="field needs-upscale" title="Нейросеть, которая увеличивает видео в 2 раза и дорисовывает детали. 8 — быстрая, 16 — качественнее, но в 2–3 раза тяжелее. «16 Аниме» обучена на рисованной графике.">
-        <label for="model">Модель</label>
+      <div class="field needs-upscale">
+        <div class="setting-name">
+          <label for="model">Модель</label>
+          <button type="button" class="model-help" aria-label="Как выбрать модель" aria-describedby="modelTip">?</button>
+        </div>
         <select id="model"></select>
       </div>
       <div class="field needs-upscale" title="Дополнительное повышение резкости после нейросети (AMD CAS). 0 — выключено. Большие значения могут подчеркнуть шум и зерно.">
@@ -145,6 +152,13 @@
       <span id="version"></span>
     </footer>
   </main>
+  <div id="modelTip" role="tooltip" hidden>
+    <p><b>FSRCNNX 8</b> — быстрее всех. Для кино и аниме, но мелкие детали мягче.</p>
+    <p><b>FSRCNNX 16</b> — кино и аниме. Чётче, но медленнее. Сохраняет зерно и шум.</p>
+    <p><b>16 Аниме</b> — чёткие линии, иногда темнее оригинала.</p>
+    <p><b>LiveActionSR Balanced</b> — кино и аниме. Может сгладить шум и зерно.</p>
+    <p><b>LiveActionSR Quality</b> — кино и аниме, меньше зерна. Медленнее всех.</p>
+  </div>
   <script src="/src/shared/settings.js"></script>
   <script src="popup.js"></script>
 </body>

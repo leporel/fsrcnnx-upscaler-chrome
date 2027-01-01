@@ -67,14 +67,35 @@
     'fsrcnnx-16': Object.freeze({
       label: 'FSRCNNX 16',
       file: 'FSRCNNX_x2_16-0-4-1.glsl',
-      cost: 'тяжёлая',
+      cost: 'средняя',
     }),
     'fsrcnnx-16-anime': Object.freeze({
       label: 'FSRCNNX 16 Аниме',
       file: 'FSRCNNX_x2_16-0-4-1_anime_enhance.glsl',
+      cost: 'средняя',
+    }),
+    'liveactionsr-balanced': Object.freeze({
+      label: 'LiveActionSR Balanced',
+      file: 'balanced.json',
+      family: 'liveactionsr',
       cost: 'тяжёлая',
     }),
+    'liveactionsr-quality': Object.freeze({
+      label: 'LiveActionSR Quality',
+      file: 'quality.json',
+      family: 'liveactionsr',
+      cost: 'очень тяжёлая',
+    }),
   });
+
+  const isModelId = (id) => typeof id === 'string' && Object.hasOwn(FSRX.MODELS, id);
+
+  /** Resolve a registered model to its bundled source, never to a caller-supplied path. */
+  FSRX.modelPath = (id) => {
+    if (!isModelId(id)) throw new Error('Неизвестная модель');
+    const model = FSRX.MODELS[id];
+    return model.family === 'liveactionsr' ? `vendor/liveactionsr/${model.file}` : `shaders/${model.file}`;
+  };
 
   FSRX.SCALERS = Object.freeze({
     'catmull-rom': 'Catmull-Rom (чётче)',
@@ -123,7 +144,7 @@
     compare: false,
     // Keeps the HUD on screen permanently.
     showHud: false,
-    // FSRCNNX upscaling; independent of frame generation, so either can run alone.
+    // Upscaling is independent of frame generation, so either can run alone.
     upscale: true,
     // Not preset fields: presets never toggle them, and toggling them never
     // turns the preset into "Custom".
@@ -157,7 +178,7 @@
     const src = raw && typeof raw === 'object' ? raw : {};
     const defaults = FSRX.DEFAULT_SETTINGS;
     const settings = {
-      model: Object.hasOwn(FSRX.MODELS, src.model) ? src.model : defaults.model,
+      model: isModelId(src.model) ? src.model : defaults.model,
       scaler: Object.hasOwn(FSRX.SCALERS, src.scaler) ? src.scaler : defaults.scaler,
       sharpness: unitSlider(src.sharpness, defaults.sharpness),
       antiring: unitSlider(src.antiring, defaults.antiring),

@@ -8,12 +8,20 @@ const page = 'tools/preview.html';
 const types = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json',
+  '.bin': 'application/octet-stream',
   '.glsl': 'text/plain; charset=utf-8',
   '.png': 'image/png',
 };
 
 function isPreviewAsset(path) {
   return path === page || path === 'test.png'
+    || /^tools\/preview\/[\w-]+\.(mjs|css)$/.test(path)
+    || /^tools\/preview\/models\/[\w-]+\.(glsl|json)$/.test(path)
+    || path === 'tools/preview/models/websr.js' || path === 'tools/preview/models/gan-s.bin'
+    || /^extension\/vendor\/liveactionsr\/(balanced|quality)\.json$/.test(path)
     || /^extension\/src\/(shared|content)\/[\w-]+\.js$/.test(path)
     || /^extension\/shaders\/[\w-]+\.glsl$/.test(path);
 }

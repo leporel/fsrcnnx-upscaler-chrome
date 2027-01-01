@@ -33,6 +33,7 @@ WebGL2RenderingContext.prototype.getExtension = function (name) {
     const layout = { outW: OUT_W, outH: OUT_H, frameW: OUT_W, frameH: OUT_H, crop: { x: 0, y: 0, w: 1, h: 1 } };
     const models = { none: null };
     for (const [id, m] of Object.entries(FSRX.MODELS)) {
+      if (!m.file.endsWith('.glsl')) continue;
       models[id] = await r.loadModel(id, FSRX.mpvHook.parseHookShader(SHADERS[m.file]));
     }
     for (const caseDef of PARITY_CASES) {

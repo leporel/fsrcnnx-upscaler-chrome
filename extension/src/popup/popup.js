@@ -25,6 +25,7 @@
     siteOwnSettings: $('siteOwnSettings'),
     scope: $('scope'),
     presets: $('presets'),
+    customPreset: $('customPreset'),
     presetHint: $('presetHint'),
     compare: $('compare'),
     showHud: $('showHud'),
@@ -140,8 +141,10 @@
     for (const button of ui.presets.children) {
       button.setAttribute('aria-checked', String(button.dataset.preset === settings.preset));
     }
-    ui.presetHint.textContent = settings.preset === CUSTOM_PRESET
-      ? 'Свой — настроен в «Дополнительно»'
+    const custom = settings.preset === CUSTOM_PRESET;
+    ui.customPreset.hidden = !custom;
+    ui.presetHint.textContent = custom
+      ? `${MODELS[settings.model].label} · свои настройки`
       : PRESETS[settings.preset].hint;
     ui.scope.textContent = config.ownSettings ? state.siteKey : 'Общие';
     ui.scope.classList.toggle('site-scope', config.ownSettings);
@@ -236,7 +239,7 @@
       const why = s.upscaleSkippedLarge ? 'увеличение не нужно (1440p+)' : 'без увеличения';
       return setStatus('active', `Работает · ${s.fps} кадр/с`, `${sizeText(s.source)} · ${why}${fgSuffix}`);
     }
-    if (s.loadingModel) return setStatus('loading', 'Подготовка шейдеров…', MODELS[s.loadingModel]?.label ?? '');
+    if (s.loadingModel) return setStatus('loading', 'Подготовка модели…', MODELS[s.loadingModel]?.label ?? '');
     const out = s.output ? sizeText(s.output) : '—';
     const fg = s.frameGen;
     ui.statusDetail.title = fg?.state === 'active'
@@ -283,7 +286,35 @@
     Promise.resolve(fn(...args)).catch((err) => showError(errorMessage(err)));
   };
 
+  function bindModelTip() {
+    const tip = $('modelTip');
+    const hide = () => { tip.hidden = true; };
+    const show = ({ currentTarget }) => {
+      const rect = currentTarget.getBoundingClientRect();
+      const gap = 6;
+      tip.hidden = false;
+      const above = rect.top - tip.offsetHeight - gap;
+      const top = above >= gap ? above : rect.bottom + gap;
+      tip.style.top = `${Math.max(gap, Math.min(top, innerHeight - tip.offsetHeight - gap))}px`;
+    };
+    for (const trigger of document.querySelectorAll('.model-help')) {
+      trigger.addEventListener('pointerenter', show);
+      trigger.addEventListener('pointerleave', hide);
+      trigger.addEventListener('focus', show);
+      trigger.addEventListener('blur', hide);
+      trigger.addEventListener('click', show);
+    }
+    document.addEventListener('scroll', hide);
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !tip.hidden) {
+        event.preventDefault();
+        hide();
+      }
+    });
+  }
+
   function bindEvents() {
+    bindModelTip();
     ui.globalEnabled.addEventListener('change', guarded(async () => {
       await persist({ globalEnabled: ui.globalEnabled.checked });
       await armAutoStartIfActive();

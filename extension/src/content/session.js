@@ -6,7 +6,6 @@
     Overlay, Renderer, InterpolationController, MODELS, PRESETS, CUSTOM_PRESET, MESSAGES,
     sendToWorker, randomToken, errorMessage, formatSize, formatFrameGen,
   } = FSRX;
-  const { parseHookShader } = FSRX.mpvHook;
   const { visibleArea } = FSRX.videoFinder;
 
   // Automatic HUD pop-ups (start, preset or state changes) stay short.
@@ -25,13 +24,13 @@
   // Video events after which queued frames for interpolation are stale.
   const RESET_EVENTS = ['seeking', 'pause', 'play', 'ratechange', 'emptied'];
 
-  /** Parsed shaders are shared by all sessions in the frame. */
+  /** Parsed models are shared by all sessions in the frame. */
   const parsedModels = new Map();
 
-  async function fetchModelPasses(modelId) {
+  async function fetchModel(modelId) {
     if (!parsedModels.has(modelId)) {
       const { source } = await sendToWorker({ type: MESSAGES.SHADER_GET, modelId });
-      parsedModels.set(modelId, parseHookShader(source));
+      parsedModels.set(modelId, Renderer.parseModel(modelId, source));
     }
     return parsedModels.get(modelId);
   }
@@ -109,7 +108,7 @@
       this.syncInterp();
       this.applyEnabled();
       const loading = this.settings.upscale ? this.loadModel(this.settings.model) : null;
-      // Show "Compiling shaders…" right away; compiling the 16-channel models takes a while.
+      // Show progress right away because the first model load can take a while.
       this.announce();
       await loading;
       this.announce();
@@ -176,9 +175,9 @@
       const generation = ++this.loadGeneration;
       this.loadingModel = modelId;
       try {
-        const passes = await fetchModelPasses(modelId);
+        const data = await fetchModel(modelId);
         if (!this.isCurrentLoad(generation)) return;
-        const model = await this.renderer.loadModel(modelId, passes);
+        const model = await this.renderer.loadModel(modelId, data);
         // A newer request (or teardown) superseded this one while compiling.
         if (!this.isCurrentLoad(generation)) return;
         this.model = model;
@@ -479,7 +478,7 @@
         ? `${MODELS[this.settings.model].label} · ${presetLabel}`
         : 'Без увеличения';
       if (this.upscaleActive && this.loadingModel) {
-        return { title, lines: [{ text: 'Подготовка шейдеров…' }], level: 'warn' };
+        return { title, lines: [{ text: 'Подготовка модели…' }], level: 'warn' };
       }
       const { videoWidth: vw, videoHeight: vh } = this.video;
       const layout = this.lastLayout;

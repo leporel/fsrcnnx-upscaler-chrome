@@ -1,10 +1,10 @@
 // Service worker: injects content scripts on demand, relays picker events
-// between frames, arbitrates auto-start, serves bundled shaders and keeps the
+// between frames, arbitrates auto-start, serves bundled models and keeps the
 // toolbar badge in sync.
 importScripts('/src/shared/settings.js');
 
 const {
-  MESSAGES, MODELS, siteKeyFromUrl, loadStore, resolveConfig, isExpectedNoReceiver, errorMessage,
+  MESSAGES, modelPath, siteKeyFromUrl, loadStore, resolveConfig, isExpectedNoReceiver, errorMessage,
 } = globalThis.FSRX;
 
 const CONTENT_FILES = [
@@ -13,6 +13,8 @@ const CONTENT_FILES = [
   'src/content/gpu.js',
   'src/content/wgsl-passes.js',
   'src/content/wgsl-hook.js',
+  'src/content/luma-weights.js',
+  'src/content/luma-cnn.js',
   'src/content/renderer.js',
   'src/content/frame-diff.js',
   'src/content/framegen.js',
@@ -34,8 +36,8 @@ const BADGE = {
   off: { text: 'ВЫКЛ', color: '#64748b' },
 };
 
-/** Shader sources are immutable, so they are cached for the worker's lifetime. */
-const shaderCache = new Map();
+/** Model sources are immutable, so they are cached for the worker's lifetime. */
+const modelSources = new Map();
 
 async function broadcast(tabId, message, options) {
   try {
@@ -62,14 +64,13 @@ async function ensureInjected(tabId, frameIds) {
   await chrome.scripting.executeScript({ target: { tabId, frameIds: missing }, files: CONTENT_FILES });
 }
 
-async function getShader(modelId) {
-  if (!Object.hasOwn(MODELS, modelId)) throw new Error('Неизвестная модель');
-  if (!shaderCache.has(modelId)) {
-    const response = await fetch(chrome.runtime.getURL(`shaders/${MODELS[modelId].file}`));
-    if (!response.ok) throw new Error(`Нет файла шейдера (${response.status})`);
-    shaderCache.set(modelId, await response.text());
+async function getModelSource(modelId) {
+  if (!modelSources.has(modelId)) {
+    const response = await fetch(chrome.runtime.getURL(modelPath(modelId)));
+    if (!response.ok) throw new Error(`Нет файла модели (${response.status})`);
+    modelSources.set(modelId, await response.text());
   }
-  return shaderCache.get(modelId);
+  return modelSources.get(modelId);
 }
 
 // ---- per-tab session registry ----------------------------------------------
@@ -240,7 +241,7 @@ const contentHandlers = new Map([
     broadcast(sender.tab.id, { type: MESSAGES.PICKER_STOP, winner: String(message.token) })],
   [MESSAGES.PICKER_CANCEL, (_message, sender) =>
     broadcast(sender.tab.id, { type: MESSAGES.PICKER_STOP, winner: null })],
-  [MESSAGES.SHADER_GET, (message) => getShader(message.modelId).then((source) => ({ source }))],
+  [MESSAGES.SHADER_GET, (message) => getModelSource(message.modelId).then((source) => ({ source }))],
   [MESSAGES.SESSION_STATE, (message, sender) =>
     setFrameState(sender.tab.id, sender.frameId, siteKeyFromUrl(sender.tab.url), {
       active: Boolean(message.active),
