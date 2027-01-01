@@ -15,6 +15,8 @@ const CONTENT_FILES = [
   'src/content/wgsl-hook.js',
   'src/content/luma-weights.js',
   'src/content/luma-cnn.js',
+  'vendor/websr/websr.js',
+  'src/content/websr.js',
   'src/content/renderer.js',
   'src/content/frame-diff.js',
   'src/content/framegen.js',
@@ -68,7 +70,11 @@ async function getModelSource(modelId) {
   if (!modelSources.has(modelId)) {
     const response = await fetch(chrome.runtime.getURL(modelPath(modelId)));
     if (!response.ok) throw new Error(`Нет файла модели (${response.status})`);
-    modelSources.set(modelId, await response.text());
+    // Chrome extension messages use JSON, which cannot preserve an ArrayBuffer.
+    const source = FSRX.MODELS[modelId].file.endsWith('.bin')
+      ? Array.from(new Uint8Array(await response.arrayBuffer()))
+      : await response.text();
+    modelSources.set(modelId, source);
   }
   return modelSources.get(modelId);
 }

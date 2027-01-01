@@ -58,6 +58,12 @@
   FSRX.randomToken = () =>
     Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 
+  function websrModel(label, cost, weightKB) {
+    const [group, name] = label.split('/');
+    const file = group === 'anime4k' ? name + '-an.json' : name + '.bin';
+    return { [label]: Object.freeze({ label, file, family: 'websr', cost, weightKB }) };
+  }
+
   FSRX.MODELS = Object.freeze({
     'fsrcnnx-8': Object.freeze({
       label: 'FSRCNNX 8',
@@ -86,6 +92,11 @@
       family: 'liveactionsr',
       cost: 'очень тяжёлая',
     }),
+    ...websrModel('websr/cnn-xs', 'средняя', 6),
+    ...websrModel('websr/cnn-s', 'тяжёлая', 35),
+    ...websrModel('websr/cnn-m', 'очень тяжёлая', 125),
+    ...websrModel('anime4k/cnn-2x-m', 'лёгкая', 35),
+    ...websrModel('anime4k/cnn-2x-l', 'средняя', 114),
   });
 
   const isModelId = (id) => typeof id === 'string' && Object.hasOwn(FSRX.MODELS, id);
@@ -94,7 +105,7 @@
   FSRX.modelPath = (id) => {
     if (!isModelId(id)) throw new Error('Неизвестная модель');
     const model = FSRX.MODELS[id];
-    return model.family === 'liveactionsr' ? `vendor/liveactionsr/${model.file}` : `shaders/${model.file}`;
+    return model.family ? `vendor/${model.family}/${model.file}` : `shaders/${model.file}`;
   };
 
   FSRX.SCALERS = Object.freeze({
@@ -109,6 +120,8 @@
       model: 'fsrcnnx-8',
       sharpness: 0,
       antiring: 0.5,
+      grainRecovery: 0,
+      filmGrain: 0,
       scaler: 'catmull-rom',
     }),
     anime: Object.freeze({
@@ -120,6 +133,8 @@
       // anti-ringing tames them, short of full clamping, which also flattens
       // some of the line contrast the model adds.
       antiring: 0.6,
+      grainRecovery: 0,
+      filmGrain: 0,
       scaler: 'catmull-rom',
     }),
     films: Object.freeze({
@@ -128,18 +143,27 @@
       model: 'fsrcnnx-16',
       sharpness: 0,
       antiring: 0.3,
+      grainRecovery: 0,
+      filmGrain: 0,
       scaler: 'catmull-rom',
     }),
   });
 
   FSRX.CUSTOM_PRESET = 'custom';
-  const PRESET_FIELDS = ['model', 'sharpness', 'antiring', 'scaler'];
+  const PRESET_FIELDS = ['model', 'sharpness', 'antiring', 'grainRecovery', 'filmGrain', 'scaler'];
+
+  /** Format normalized tuning values consistently in the popup and preview. */
+  FSRX.formatTuning = (field, value) => field === 'grainRecovery' || field === 'filmGrain'
+    ? Math.round(value * 100) + '%'
+    : value.toFixed(2);
 
   FSRX.DEFAULT_SETTINGS = Object.freeze({
     preset: 'default',
     model: FSRX.PRESETS.default.model,
     sharpness: FSRX.PRESETS.default.sharpness,
     antiring: FSRX.PRESETS.default.antiring,
+    grainRecovery: FSRX.PRESETS.default.grainRecovery,
+    filmGrain: FSRX.PRESETS.default.filmGrain,
     scaler: FSRX.PRESETS.default.scaler,
     compare: false,
     // Keeps the HUD on screen permanently.
@@ -160,16 +184,20 @@
 
   /** Clamps an untrusted value to a 0..1 slider step, or returns the fallback. */
   function unitSlider(value, fallback) {
+    if (typeof value !== 'number' && typeof value !== 'string') return fallback;
     const num = Number(value);
     if (!Number.isFinite(num)) return fallback;
     return Math.round(Math.min(1, Math.max(0, num)) * SLIDER_STEPS_PER_UNIT) / SLIDER_STEPS_PER_UNIT;
   }
 
+  const presetValues = (settings) => Object.fromEntries(PRESET_FIELDS.map((field) => [field, settings[field]]));
+
+  /** Checks whether the image controls match a preset, ignoring independent switches. */
+  FSRX.matchesPreset = (settings, preset) => PRESET_FIELDS.every((field) => preset[field] === settings[field]);
+
   /** Returns the preset id whose values match the settings, or 'custom'. */
   FSRX.matchPreset = (settings) => {
-    const found = Object.entries(FSRX.PRESETS).find(([, preset]) =>
-      PRESET_FIELDS.every((field) => preset[field] === settings[field]),
-    );
+    const found = Object.entries(FSRX.PRESETS).find(([, preset]) => FSRX.matchesPreset(settings, preset));
     return found ? found[0] : FSRX.CUSTOM_PRESET;
   };
 
@@ -179,9 +207,11 @@
     const defaults = FSRX.DEFAULT_SETTINGS;
     const settings = {
       model: isModelId(src.model) ? src.model : defaults.model,
-      scaler: Object.hasOwn(FSRX.SCALERS, src.scaler) ? src.scaler : defaults.scaler,
+      scaler: typeof src.scaler === 'string' && Object.hasOwn(FSRX.SCALERS, src.scaler) ? src.scaler : defaults.scaler,
       sharpness: unitSlider(src.sharpness, defaults.sharpness),
       antiring: unitSlider(src.antiring, defaults.antiring),
+      grainRecovery: unitSlider(src.grainRecovery, defaults.grainRecovery),
+      filmGrain: unitSlider(src.filmGrain, defaults.filmGrain),
       compare: src.compare === true,
       showHud: src.showHud === true,
       upscale: src.upscale !== false,
@@ -192,12 +222,30 @@
     return settings;
   };
 
-  /** Applies a preset's values on top of existing settings. */
+  /** Copies only image controls into the active settings. */
+  FSRX.applyPresetValues = (settings, preset) => FSRX.sanitizeSettings({ ...settings, ...presetValues(preset) });
+
+  /** Applies a built-in preset's values on top of existing settings. */
   FSRX.applyPreset = (settings, presetId) => {
-    const preset = FSRX.PRESETS[presetId];
-    if (!preset) return settings;
-    const values = Object.fromEntries(PRESET_FIELDS.map((field) => [field, preset[field]]));
-    return FSRX.sanitizeSettings({ ...settings, ...values });
+    if (!Object.hasOwn(FSRX.PRESETS, presetId)) return settings;
+    return FSRX.applyPresetValues(settings, FSRX.PRESETS[presetId]);
+  };
+
+  // The popup owns the library. Editing it must not trigger live sessions.
+  FSRX.SAVED_PRESETS_KEY = 'savedPresets';
+  FSRX.PRESET_NAME_LIMIT = 48;
+
+  /** Returns named snapshots with unique names and validated image controls. */
+  FSRX.sanitizeSavedPresets = (raw) => {
+    if (!Array.isArray(raw)) return [];
+    const presets = new Map();
+    for (const entry of raw) {
+      const name = typeof entry?.name === 'string' ? entry.name.trim() : '';
+      if (!name || name.length > FSRX.PRESET_NAME_LIMIT || !isModelId(entry.values?.model)) continue;
+      const values = presetValues(FSRX.sanitizeSettings(entry.values));
+      presets.set(name, { name, values });
+    }
+    return [...presets.values()];
   };
 
   /**

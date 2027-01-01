@@ -65,36 +65,6 @@
       </label>
     </section>
 
-    <section class="block needs-upscale">
-      <div class="block-head">
-        <div class="setting-name">
-          <h2>Пресет</h2>
-          <span class="custom-preset" id="customPreset" hidden>Свой</span>
-          <button type="button" class="model-help" aria-label="Как выбрать модель" aria-describedby="modelTip">?</button>
-        </div>
-        <span class="scope" id="scope" title="Где сохраняются настройки: общие или только для этого сайта">Общие</span>
-      </div>
-      <div class="segmented" id="presets" role="radiogroup" aria-label="Пресет"></div>
-      <p class="hint muted" id="presetHint" aria-live="polite"></p>
-    </section>
-
-    <section class="card toggles">
-      <label class="row" title="Делит картинку пополам: слева исходное видео как есть, справа результат всей обработки. Разделитель можно двигать мышью или стрелками.">
-        <span>
-          <span class="row-title">Сравнение A/B</span>
-          <span class="row-hint muted">Слева оригинал, справа результат</span>
-        </span>
-        <span class="switch"><input type="checkbox" id="compare"><span class="track"><span class="thumb"></span></span></span>
-      </label>
-      <label class="row" title="Панель всегда видна поверх видео и раз в секунду обновляет показатели, каждый на своей строке: реальная частота вывода, время видеокарты на кадр, нагрузка удвоения кадров (оранжевым, если выше комфортной), задержка картинки, пропущенные кадры (наши и самого плеера), видеопамять. Если выключено, панель появляется на 2 секунды при запуске и смене настроек, без показателей.">
-        <span>
-          <span class="row-title">Показывать панель (HUD)</span>
-          <span class="row-hint muted">Информация всегда поверх видео</span>
-        </span>
-        <span class="switch"><input type="checkbox" id="showHud"><span class="track"><span class="thumb"></span></span></span>
-      </label>
-    </section>
-
     <section class="card toggles">
       <label class="row" title="Выбранная нейросеть увеличивает видео в 2 раза, затем картинка подгоняется под размер плеера. Видео 1440p и больше (по короткой стороне) не увеличивается. Если выключить, видео просто масштабируется, а удвоение кадров работает отдельно.">
         <span>
@@ -119,6 +89,39 @@
       </label>
     </section>
 
+    <section class="block needs-upscale">
+      <div class="block-head">
+        <div class="setting-name">
+          <h2>Пресет</h2>
+          <span class="custom-preset" id="customPreset" hidden>Свой</span>
+        </div>
+        <span class="scope" id="scope" title="Где сохраняются настройки: общие или только для этого сайта">Общие</span>
+      </div>
+      <div class="segmented">
+        <div id="presets" role="radiogroup" aria-label="Пресет"></div>
+        <button type="button" id="addPreset" title="Создать пресет из текущих настроек" aria-label="Создать пресет из текущих настроек" aria-controls="presetForm" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+        </button>
+      </div>
+      <div class="preset-row" id="presetActions">
+        <p class="hint muted" id="presetHint" aria-live="polite"></p>
+        <button type="button" class="preset-action" id="updatePreset" hidden>Обновить</button>
+        <button type="button" class="icon-btn" id="deletePreset" title="Удалить выбранный пресет" aria-label="Удалить выбранный пресет" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7"/></svg>
+        </button>
+      </div>
+      <form class="preset-row" id="presetForm" hidden>
+        <input id="presetName" type="text" aria-label="Название пресета" placeholder="Название пресета" required autocomplete="off">
+        <button type="submit" class="preset-action" id="savePreset">Сохранить</button>
+        <button type="button" class="preset-action" id="cancelPreset">Отмена</button>
+      </form>
+      <div class="preset-row" id="presetPrompt" hidden>
+        <span id="presetQuestion" role="alert"></span>
+        <button type="button" class="preset-action" id="confirmPreset"></button>
+        <button type="button" class="preset-action" id="cancelPrompt">Отмена</button>
+      </div>
+    </section>
+
     <details class="advanced">
       <summary title="Ручная настройка. Любое изменение здесь переключает пресет на «Свой».">
         <span>Дополнительно</span>
@@ -139,11 +142,36 @@
         <label for="antiring">Подавление ореолов <output id="antiringValue" for="antiring">0.00</output></label>
         <input type="range" id="antiring" min="0" max="1" step="0.05">
       </div>
+      <div class="field needs-upscale" title="Возвращает часть зерна исходного видео, которое сгладила нейросеть. При высоких значениях могут стать заметнее артефакты сжатия.">
+        <label for="grainRecovery">Возврат зерна <output id="grainRecoveryValue" for="grainRecovery">0%</output></label>
+        <input type="range" id="grainRecovery" min="0" max="1" step="0.05">
+      </div>
+      <div class="field needs-upscale" title="Добавляет мелкое синтетическое зерно после масштабирования. Эффект сильнее в средних тонах и слабее в тенях и светах.">
+        <label for="filmGrain">Плёночное зерно <output id="filmGrainValue" for="filmGrain">0%</output></label>
+        <input type="range" id="filmGrain" min="0" max="1" step="0.05">
+      </div>
       <div class="field" title="Как увеличенная картинка подгоняется под точный размер плеера. Catmull-Rom чётче, билинейный чуть мягче и быстрее.">
         <label for="scaler">Итоговое масштабирование</label>
         <select id="scaler"></select>
       </div>
     </details>
+
+    <section class="card toggles">
+      <label class="row" title="Делит картинку пополам: слева исходное видео как есть, справа результат всей обработки. Разделитель можно двигать мышью или стрелками.">
+        <span>
+          <span class="row-title">Сравнение A/B</span>
+          <span class="row-hint muted">Слева оригинал, справа результат</span>
+        </span>
+        <span class="switch"><input type="checkbox" id="compare"><span class="track"><span class="thumb"></span></span></span>
+      </label>
+      <label class="row" title="Панель всегда видна поверх видео и раз в секунду обновляет показатели, каждый на своей строке: реальная частота вывода, время видеокарты на кадр, нагрузка удвоения кадров (оранжевым, если выше комфортной), задержка картинки, пропущенные кадры (наши и самого плеера), видеопамять. Если выключено, панель появляется на 2 секунды при запуске и смене настроек, без показателей.">
+        <span>
+          <span class="row-title">Показывать панель (HUD)</span>
+          <span class="row-hint muted">Информация всегда поверх видео</span>
+        </span>
+        <span class="switch"><input type="checkbox" id="showHud"><span class="track"><span class="thumb"></span></span></span>
+      </label>
+    </section>
 
     <p class="error" id="error" role="alert" hidden></p>
 
@@ -156,8 +184,10 @@
     <p><b>FSRCNNX 8</b> — быстрее всех. Для кино и аниме, но мелкие детали мягче.</p>
     <p><b>FSRCNNX 16</b> — кино и аниме. Чётче, но медленнее. Сохраняет зерно и шум.</p>
     <p><b>16 Аниме</b> — чёткие линии, иногда темнее оригинала.</p>
+    <p><b>Anime4K CNN 2×</b> — для анимации. M быстрее, чем L.</p>
     <p><b>LiveActionSR Balanced</b> — кино и аниме. Может сгладить шум и зерно.</p>
-    <p><b>LiveActionSR Quality</b> — кино и аниме, меньше зерна. Медленнее всех.</p>
+    <p><b>LiveActionSR Quality</b> — кино и аниме, меньше зерна. Высокая нагрузка.</p>
+    <p><b>WebSR CNN</b> — увеличивает все цветовые каналы. XS — самая быстрая из трёх, S и M требуют больше мощности.</p>
   </div>
   <script src="/src/shared/settings.js"></script>
   <script src="popup.js"></script>

@@ -1,4 +1,6 @@
 // RGB models return a complete picture before the extension's post-processing.
+import { readWebSRWeights, websrModels } from './websr.mjs';
+
 const { createComputePipeline } = FSRX.gpu;
 const base = new URL('./models/', import.meta.url);
 
@@ -91,9 +93,13 @@ class Anime4K {
   }
 }
 
-class Gan {
-  constructor(device, weights) {
+class WebSRModel {
+  needsBitmap = true;
+
+  constructor(device, model, weights) {
     this.device = device;
+    this.name = model.name;
+    this.scale = model.scale;
     this.weights = weights;
   }
 
@@ -107,13 +113,14 @@ class Gan {
   }
 
   async run(bitmap) {
-    const { width, height } = bitmap;
-    if (this.output?.width !== width * 2 || this.output.height !== height * 2) {
+    const width = bitmap.width * this.scale;
+    const height = bitmap.height * this.scale;
+    if (this.output?.width !== width || this.output.height !== height) {
       this.release();
-      this.output = texture(this.device, width * 2, height * 2, GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST);
       this.network = new WebSR({
-        network_name: 'websr/gan-s', weights: this.weights, gpu: this.device, outputFormat: 'rgba16float',
+        network_name: this.name, weights: this.weights, gpu: this.device, outputFormat: 'rgba16float',
       });
+      this.output = texture(this.device, width, height, GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST);
     }
     const measuring = this.timer.begin();
     try {
@@ -138,10 +145,10 @@ class Gan {
 
 /** Load only the selected experimental network and its local weights. */
 export async function loadRGB(device, id) {
-  if (id === 'gan') {
-    await import('./models/websr.js');
-    const data = await (await asset('gan-s.bin')).arrayBuffer();
-    return new Gan(device, WebSR.parseBinaryWeights(data));
+  const model = websrModels[id];
+  if (model) {
+    const weights = await readWebSRWeights(model, await asset(model.file));
+    return new WebSRModel(device, model, weights);
   }
   const sources = await (await asset('anime4k.json')).json();
   const pipelines = await Promise.all(sources.map((code, index) => createComputePipeline(device, {

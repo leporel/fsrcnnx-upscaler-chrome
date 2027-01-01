@@ -14,10 +14,12 @@
   const HUD_FADE_MS = 250;
   // Keyboard step for the A/B divider (fraction of the width per arrow press).
   const SPLIT_KEY_STEP = 0.02;
+  const MAX_ZOOM = 8;
+  const PAN_STEP = 0.1;
 
   const STYLE = `
 :host { all: initial; }
-.root { position: absolute; inset: 0; pointer-events: none; overflow: hidden;
+.root { position: absolute; inset: 0; pointer-events: none; overflow: hidden; container-type: inline-size;
   font: 500 12px/1.35 ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif; }
 canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .hud { position: absolute; top: 12px; left: 12px; display: flex; gap: 10px; align-items: center;
@@ -49,7 +51,21 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block
 .tag.visible { display: block; }
 .tag.left { left: 12px; }
 .tag.right { right: 12px; }
-.hud.with-tags { top: 40px; }
+.hud.with-tags { top: 46px; }
+.zoom { display: none; position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
+  align-items: center; gap: 6px; padding: 3px 6px; border-radius: 9px; color: #eef1f6;
+  background: rgba(14,16,21,.86); pointer-events: auto; user-select: none; }
+.zoom.visible { display: flex; }
+.zoom input { width: clamp(56px, 100cqw - 318px, 140px); margin: 0; cursor: pointer; accent-color: #5eead4; }
+.zoom button { height: 26px; border: 0; border-radius: 5px; background: transparent; color: inherit;
+  padding: 0 4px; cursor: pointer; font: inherit; font-variant-numeric: tabular-nums; }
+.zoom button:enabled:hover { background: #ffffff20; }
+.zoom button:focus-visible, .zoom input:focus-visible { outline: 2px solid #5eead4; }
+.zoom .reset { min-width: 42px; color: #5eead4; }
+.zoom .pan { width: 26px; font-size: 17px; cursor: grab; touch-action: none; }
+.zoom .pan:active { cursor: grabbing; }
+.zoom .pan:disabled { opacity: .4; cursor: default; }
+@container (max-width: 365px) { .tag.visible { display: none; } }
 `;
 
   /**
@@ -149,11 +165,11 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block
   class Overlay {
     /**
      * @param {HTMLVideoElement} video
-     * @param {{onSplitChange: (split: number) => void}} callbacks
+     * @param {{onViewChange: () => void}} callbacks
      */
-    constructor(video, { onSplitChange }) {
+    constructor(video, { onViewChange }) {
       this.video = video;
-      this.onSplitChange = onSplitChange;
+      this.onViewChange = onViewChange;
       this.split = 0.5;
       this.compare = false;
       this.hudTimer = 0;
@@ -189,6 +205,7 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block
       this.hudLines = el('div', '', hudText);
 
       this.bindDrag();
+      this.createZoom(root);
       this.attachHost();
     }
 
@@ -209,7 +226,7 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block
         const rect = this.host.getBoundingClientRect();
         if (rect.width <= 0) return;
         this.setSplit((e.clientX - rect.left) / rect.width);
-        this.onSplitChange(this.split);
+        this.onViewChange();
       };
       this.knob.addEventListener('pointerdown', (e) => {
         stop(e);
@@ -227,12 +244,77 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block
         if (!delta) return;
         stop(e);
         this.setSplit(this.split + delta);
-        this.onSplitChange(this.split);
+        this.onViewChange();
       });
       // Keep clicks on the knob from toggling playback in the player beneath.
       for (const type of ['click', 'dblclick', 'mousedown', 'mouseup']) {
         this.knob.addEventListener(type, stop);
       }
+    }
+
+    createZoom(root) {
+      const bar = this.zoomBar = el('div', 'zoom', root);
+      const pan = this.panButton = el('button', 'pan', bar);
+      pan.type = 'button';
+      pan.textContent = '✥';
+      pan.title = 'Перетащите для перемещения изображения или используйте стрелки';
+      pan.setAttribute('aria-label', 'Перемещение изображения');
+      const range = this.zoomRange = el('input', '', bar);
+      range.type = 'range';
+      range.min = '1';
+      range.max = String(MAX_ZOOM);
+      range.step = '0.1';
+      range.title = 'Масштаб сравнения';
+      range.setAttribute('aria-label', range.title);
+      const reset = this.zoomReset = el('button', 'reset', bar);
+      reset.type = 'button';
+      reset.title = 'Сбросить масштаб и положение';
+      reset.setAttribute('aria-label', reset.title);
+      range.oninput = () => this.setZoom(range.valueAsNumber);
+      reset.onclick = () => this.setZoom(1);
+      this.bindPan(pan);
+      // Isolate player shortcuts and click-to-pause while keeping native range input.
+      for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick',
+        'keydown', 'keyup', 'input', 'change', 'touchstart', 'touchend']) {
+        bar.addEventListener(type, event => event.stopPropagation());
+      }
+      this.setZoom(1);
+    }
+
+    setZoom(value) {
+      this.zoom = value;
+      if (value === 1) this.panX = this.panY = 0.5;
+      this.panButton.disabled = value === 1;
+      this.zoomRange.value = String(value);
+      this.zoomReset.textContent = `${value.toFixed(1)}×`;
+      this.zoomRange.setAttribute('aria-valuetext', this.zoomReset.textContent);
+      if (this.compare) this.onViewChange();
+    }
+
+    bindPan(button) {
+      const move = (x, y) => {
+        this.panX = Math.max(0, Math.min(1, x));
+        this.panY = Math.max(0, Math.min(1, y));
+        this.onViewChange();
+      };
+      button.onpointerdown = event => {
+        if (!event.isPrimary || event.button !== 0 || button.disabled) return;
+        const { clientX, clientY, pointerId } = event;
+        const { panX, panY } = this;
+        const travel = this.zoomRange.getBoundingClientRect().width || 1;
+        button.setPointerCapture(pointerId);
+        button.onpointermove = e => {
+          if (e.pointerId === pointerId) move(panX + (clientX - e.clientX) / travel, panY + (clientY - e.clientY) / travel);
+        };
+      };
+      button.onlostpointercapture = () => { button.onpointermove = null; };
+      button.onkeydown = event => {
+        const dx = Number(event.key === 'ArrowRight') - Number(event.key === 'ArrowLeft');
+        const dy = Number(event.key === 'ArrowDown') - Number(event.key === 'ArrowUp');
+        if (!dx && !dy) return;
+        event.preventDefault();
+        move(this.panX + dx * PAN_STEP, this.panY + dy * PAN_STEP);
+      };
     }
 
     setSplit(value) {
@@ -243,6 +325,8 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block
 
     setCompare(enabled) {
       this.compare = enabled;
+      this.zoomBar.classList.toggle('visible', enabled);
+      if (!enabled) this.setZoom(1);
       this.splitEl.classList.toggle('visible', enabled);
       this.tagLeft.classList.toggle('visible', enabled);
       this.tagRight.classList.toggle('visible', enabled);
@@ -319,6 +403,14 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block
       // cover); this is mpv's OUTPUT and decides whether upscaling is worth it.
       const frameW = Math.round(drawn.w * dpr);
       const frameH = Math.round(drawn.h * dpr);
+      // Zoom the visible crop only. Both sides retain the same source coordinates
+      // and the model's activation threshold stays tied to the player size.
+      if (this.compare && this.zoom > 1) {
+        crop.x += crop.w * (1 - 1 / this.zoom) * this.panX;
+        crop.y += crop.h * (1 - 1 / this.zoom) * this.panY;
+        crop.w /= this.zoom;
+        crop.h /= this.zoom;
+      }
       return { outW, outH, frameW, frameH, crop };
     }
 

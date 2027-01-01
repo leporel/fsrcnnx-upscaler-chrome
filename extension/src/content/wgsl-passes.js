@@ -82,12 +82,16 @@ struct Params {
   antiring: f32,
   split: f32,
   scaler: f32,
+  grainRecovery: f32,
+  filmGrain: f32,
+  mediaTime: f32,
 };
 @group(0) @binding(0) var<uniform> u: Params;
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var luma: texture_2d<f32>;
 @group(0) @binding(3) var yuv: texture_2d<f32>;
 @group(0) @binding(4) var original: texture_2d<f32>;
+@group(0) @binding(5) var chroma: texture_2d<f32>;
 
 // 9-tap Catmull-Rom using hardware bilinear filtering for the inner taps.
 fn catmullRom(tex: texture_2d<f32>, size: vec2f, uv: vec2f) -> f32 {
@@ -122,9 +126,43 @@ fn scaleLuma(tex: texture_2d<f32>, size: vec2f, uv: vec2f) -> f32 {
   return textureSampleLevel(tex, samp, uv, 0.0).x;
 }
 
-// Clamps luma to the 2x2 source neighbourhood, removing the dark/bright halos
-// (overshoot) that both the CNN and Catmull-Rom produce around hard edges.
-fn antiring(y: f32, uv: vec2f) -> f32 {
+// Keep one fifth of the effect at the endpoints and full strength at middle grey.
+fn grainMask(lumaValue: f32) -> f32 {
+  let tone = saturate(lumaValue);
+  return 0.2 + 3.2 * tone * (1.0 - tone);
+}
+
+// PCG RXS-M-XS mixes pixel coordinates with the frame timestamp. Differencing
+// the two halves gives triangular noise without a texture or persistent state.
+fn filmNoise(pixel: vec2u) -> f32 {
+  let frameSalt = bitcast<u32>(u.mediaTime) * 0x9e3779b9u;
+  let seed = (pixel.x | (pixel.y << 16u)) ^ frameSalt;
+  let state = seed * 747796405u + 2891336453u;
+  let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  let bits = word ^ (word >> 22u);
+  let triangular = (f32(bits & 65535u) - f32(bits >> 16u)) / 65535.0;
+  // At 25% the peak offset is about 2.5 levels on an 8-bit display.
+  return triangular * 0.04 * u.filmGrain;
+}
+
+// Fade out on edges, where a high-pass residual tends to reproduce halos.
+fn recoverGrain(y: f32, source: f32, uv: vec2f, pt: vec2f) -> f32 {
+  let dx = vec2f(pt.x, 0.0);
+  let dy = vec2f(0.0, pt.y);
+  let left = textureSampleLevel(yuv, samp, uv - dx, 0.0).x;
+  let right = textureSampleLevel(yuv, samp, uv + dx, 0.0).x;
+  let top = textureSampleLevel(yuv, samp, uv - dy, 0.0).x;
+  let bottom = textureSampleLevel(yuv, samp, uv + dy, 0.0).x;
+  let gradient = max(abs(right - left), abs(bottom - top));
+  let residual = source - (left + right + top + bottom) * 0.25;
+  let strength = 1.0 - smoothstep(8.0 / 255.0, 24.0 / 255.0, max(gradient, abs(residual)));
+  // Only restore contrast missing from the prediction, never double existing grain.
+  let missing = clamp(source - y, min(residual, 0.0), max(residual, 0.0));
+  return y + missing * strength * grainMask(y) * u.grainRecovery;
+}
+
+// Share the source neighbourhood between anti-ringing and grain recovery.
+fn finishLuma(y: f32, uv: vec2f) -> f32 {
   let pt = 1.0 / u.srcSize;
   let base = (floor(uv * u.srcSize - 0.5) + 0.5) * pt;
   let a = textureSampleLevel(yuv, samp, base, 0.0).x;
@@ -133,7 +171,11 @@ fn antiring(y: f32, uv: vec2f) -> f32 {
   let d = textureSampleLevel(yuv, samp, base + pt, 0.0).x;
   let lo = min(min(a, b), min(c, d));
   let hi = max(max(a, b), max(c, d));
-  return mix(y, clamp(y, lo, hi), u.antiring);
+  let limited = mix(y, clamp(y, lo, hi), u.antiring);
+  if (u.grainRecovery <= 0.0) { return limited; }
+  let f = fract(uv * u.srcSize - 0.5);
+  let source = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  return recoverGrain(limited, source, uv, pt);
 }
 
 @fragment fn fs(in: VsOut) -> @location(0) vec4f {
@@ -143,8 +185,9 @@ fn antiring(y: f32, uv: vec2f) -> f32 {
     ycc = vec3f(scaleLuma(original, u.srcSize, uv), textureSampleLevel(original, samp, uv, 0.0).yz);
   } else {
     var y = scaleLuma(luma, u.lumaSize, uv);
-    if (u.antiring > 0.0) { y = antiring(y, uv); }
-    ycc = vec3f(y, textureSampleLevel(yuv, samp, uv, 0.0).yz);
+    if (u.antiring > 0.0 || u.grainRecovery > 0.0) { y = finishLuma(y, uv); }
+    if (u.filmGrain > 0.0) { y += filmNoise(vec2u(in.position.xy)) * grainMask(y); }
+    ycc = vec3f(y, textureSampleLevel(chroma, samp, uv, 0.0).yz);
   }
   return vec4f(clamp(ycbcrToRgb(ycc), vec3f(0.0), vec3f(1.0)), 1.0);
 }`;

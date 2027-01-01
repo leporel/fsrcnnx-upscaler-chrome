@@ -87,11 +87,15 @@
       this.interp = null;
       this.onFrame = this.onFrame.bind(this);
       this.onAnimationFrame = this.onAnimationFrame.bind(this);
-      this.requestFrame = () => this.schedule(true);
+      this.sourceTime = video.currentTime;
+      this.requestFrame = (event) => {
+        if (event?.type === 'seeked' || event?.type === 'loadeddata') this.sourceTime = video.currentTime;
+        this.schedule(true);
+      };
       this.requestComposite = () => this.schedule(false);
       this.resetInterp = () => this.interp?.reset();
       this.onVisibility = () => { if (document.hidden) this.resetInterp(); };
-      this.overlay = new Overlay(video, { onSplitChange: this.requestComposite });
+      this.overlay = new Overlay(video, { onViewChange: this.requestComposite });
     }
 
     async start() {
@@ -280,6 +284,7 @@
      */
     onFrame(now, meta) {
       this.frameCallbackId = 0;
+      this.sourceTime = meta.mediaTime;
       if (this.destroyed || !this.enabled) return;
       this.scheduleFrameCallback();
       if (this.interp && this.renderer?.builtins) {
@@ -353,12 +358,14 @@
           return;
         }
         const { width: srcW, height: srcH } = action.a.slot.texture;
+        const mediaTime = kind === 'real' ? action.a.media
+          : action.a.media + (action.b.media - action.a.media) * action.t;
         this.lastResult = this.renderer.process(
           source,
           { w: layout.frameW, h: layout.frameH },
           this.upscaleModel,
           this.upscaleSharpness,
-          { srcW, srcH, real: kind === 'real' },
+          { srcW, srcH, real: kind === 'real', mediaTime },
         );
         this.processKey = this.makeProcessKey(layout);
         this.composite(layout);
@@ -404,6 +411,8 @@
     composite(layout) {
       this.renderer.composite(layout, {
         antiring: this.settings.antiring,
+        grainRecovery: this.settings.grainRecovery,
+        filmGrain: this.settings.upscale ? this.settings.filmGrain : 0,
         scaler: this.settings.scaler,
         split: this.overlay.shaderSplit,
       });
@@ -434,7 +443,7 @@
             { w: layout.frameW, h: layout.frameH },
             this.upscaleModel,
             this.upscaleSharpness,
-            { srcW, srcH },
+            { srcW, srcH, mediaTime: this.sourceTime },
           );
           this.processKey = key;
           this.countFrame();

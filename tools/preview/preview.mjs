@@ -6,15 +6,22 @@ const file = byId('file');
 const status = byId('status');
 const stage = byId('stage');
 const slider = byId('split');
+const zoom = byId('zoom');
+const zoomValue = byId('zoomValue');
 const timeline = byId('seek');
 const target = byId('target');
 const a = new Panel('A', 'anime', invalidate, fail);
 const b = new Panel('B', 'art32', invalidate, fail);
 const still = document.createElement('canvas');
+const activeNetworks = new Set();
 let media;
+let mediaTime = 0;
 let url;
 let useCanvasUpload = false;
 let split = 0.5;
+let panX = 0;
+let panY = 0;
+let drag;
 let busy = false;
 let dirty = false;
 let scheduled = 0;
@@ -46,17 +53,71 @@ function setSplit(value) {
   b.caption.style.visibility = width * (1 - split) < b.caption.scrollWidth + 26 ? 'hidden' : '';
 }
 
+// Pan in source-relative units to keep the same detail centered on resize.
+// The CSS transform reuses both rendered frames, including a paused video.
+function setView(x, y) {
+  const scale = zoom.valueAsNumber;
+  const limit = (1 - 1 / scale) / 2;
+  panX = Math.max(-limit, Math.min(limit, x));
+  panY = Math.max(-limit, Math.min(limit, y));
+  stage.style.setProperty('--view', `scale(${scale}) translate(${panX * 100}%, ${panY * 100}%)`);
+}
+
+function updateZoom() {
+  const zoomed = zoom.valueAsNumber > 1;
+  zoomValue.value = zoom.value + '×';
+  zoom.setAttribute('aria-valuetext', zoomValue.value);
+  stage.classList.toggle('zoomed', zoomed);
+  stage.tabIndex = zoomed ? 0 : -1;
+  stage.title = zoomed ? 'Drag the image or use arrow keys to pan. Drag the divider to compare.' : '';
+  setView(panX, panY);
+}
+
+function fit() {
+  zoom.value = zoom.min;
+  updateZoom();
+}
+
+zoom.oninput = updateZoom;
+byId('fit').onclick = fit;
+stage.onkeydown = event => {
+  if (event.target !== stage || zoom.valueAsNumber === 1) return;
+  const step = (event.shiftKey ? 0.25 : 0.05) / zoom.valueAsNumber;
+  const offsets = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] };
+  if (!Object.hasOwn(offsets, event.key)) return;
+  event.preventDefault();
+  const [dx, dy] = offsets[event.key];
+  setView(panX + dx, panY + dy);
+};
+
 function move(event) {
   if (!stage.hasPointerCapture(event.pointerId)) return;
   const rect = stage.getBoundingClientRect();
-  if (rect.width) setSplit((event.clientX - rect.left) / rect.width);
+  if (!rect.width || !rect.height) return;
+  if (!drag) {
+    setSplit((event.clientX - rect.left) / rect.width);
+    return;
+  }
+  const scale = zoom.valueAsNumber;
+  setView(drag.panX + (event.clientX - drag.x) / (rect.width * scale),
+    drag.panY + (event.clientY - drag.y) / (rect.height * scale));
 }
 
 stage.onpointerdown = event => {
   if (!event.isPrimary || event.button !== 0) return;
   stage.setPointerCapture(event.pointerId);
+  if (zoom.valueAsNumber > 1 && event.target !== slider) {
+    drag = { x: event.clientX, y: event.clientY, panX, panY };
+    stage.classList.add('panning');
+    stage.focus({ preventScroll: true });
+    return;
+  }
   slider.focus({ preventScroll: true });
   move(event);
+};
+stage.onlostpointercapture = () => {
+  drag = null;
+  stage.classList.remove('panning');
 };
 stage.onpointermove = stage.onpointerup = move;
 slider.onkeydown = event => {
@@ -100,48 +161,57 @@ function uploadFrame(width, height, snapshot) {
 
 async function draw() {
   const { videoWidth: srcW, videoHeight: srcH } = media;
-  const output = { w: srcW * 2, h: srcH * 2 };
-  if (Math.max(output.w, output.h) > a.renderer.maxTextureSize) throw new Error('Source exceeds the GPU texture limit');
-  const gan = activeRGB('gan');
-  const texture = uploadFrame(srcW, srcH, gan);
+  const frame = { srcW, srcH, mediaTime };
+  const left = outputSize(a, srcW, srcH);
+  const right = outputSize(b, srcW, srcH);
+  const needsBitmap = a.rgb?.needsBitmap || b.rgb?.needsBitmap;
+  const texture = uploadFrame(srcW, srcH, needsBitmap);
   const current = url;
   const queue = a.renderer.device.queue;
   // Without hardware timestamps, isolate each wall-clock measurement so
   // neither B nor either RGB stage inherits work queued by the other side.
   const wall = !a.renderer.timer.usesTimestamps;
   if (wall) await queue.onSubmittedWorkDone();
-  if (gan) {
-    const bitmap = await createImageBitmap(still);
-    try {
-      await gan.run(bitmap);
+  const bitmap = needsBitmap ? await createImageBitmap(still) : null;
+  try {
+    for (const network of activeNetworks) {
+      await network.run(network.needsBitmap ? bitmap : texture);
       if (wall) await queue.onSubmittedWorkDone();
-    } finally {
-      bitmap.close();
     }
-    if (url !== current) return;
+  } finally {
+    bitmap?.close();
   }
-  const anime = activeRGB('anime4k');
-  if (anime) {
-    anime.run(texture);
-    if (wall) await queue.onSubmittedWorkDone();
-  }
-  const frame = { srcW, srcH };
-  a.render(a.rgb?.output ?? texture, frame, output);
+  if (url !== current) return;
+  a.render(texture, frame, left);
   if (wall) await queue.onSubmittedWorkDone();
-  b.render(b.rgb?.output ?? texture, frame, output);
+  b.render(texture, frame, right);
   if (stage.hidden || stage.style.getPropertyValue('--ratio') !== String(srcW / srcH)) {
     stage.style.setProperty('--ratio', srcW / srcH);
     stage.hidden = false;
   }
-  const size = `${srcW} × ${srcH} → ${output.w} × ${output.h}`;
+  const sizes = left.w === right.w ? `${left.w} × ${left.h}` : `A ${left.w} × ${left.h} / B ${right.w} × ${right.h}`;
+  const size = `${srcW} × ${srcH} → ${sizes}`;
   if (status.textContent !== size) status.textContent = size;
   status.classList.remove('error');
 }
 
-function activeRGB(id) {
-  if (a.active === id) return a.rgb;
-  if (b.active === id) return b.rgb;
-  return null;
+function outputSize(panel, width, height) {
+  const scale = panel.rgb?.scale ?? 2;
+  if (Math.max(width, height) * scale > panel.renderer.maxTextureSize) {
+    throw new Error(`${scale}× output exceeds the GPU texture limit on side ${panel.side}`);
+  }
+  return { w: width * scale, h: height * scale };
+}
+
+async function prepareModels() {
+  await Promise.all([a.prepare(), b.prepare()]);
+  FSRX.lumaCNN.trimScratch(a.renderer.scratch, [a.model, b.model]);
+  for (const model of activeNetworks) {
+    if (model !== a.rgb && model !== b.rgb) model.release();
+  }
+  activeNetworks.clear();
+  if (a.rgb) activeNetworks.add(a.rgb);
+  if (b.rgb) activeNetworks.add(b.rgb);
 }
 
 // One upload and one in-flight pair. Under load we skip stale video frames
@@ -156,12 +226,7 @@ async function render() {
     if (loading) {
       enable(false);
       status.textContent = 'Preparing models…';
-      const previous = new Set([a.rgb, b.rgb]);
-      await Promise.all([a.prepare(), b.prepare()]);
-      FSRX.lumaCNN.trimScratch(a.renderer.scratch, [a.model, b.model]);
-      for (const model of previous) {
-        if (model && model !== a.rgb && model !== b.rgb) model.release();
-      }
+      await prepareModels();
     }
     const cold = loading || warmup;
     warmup = false;
@@ -201,7 +266,8 @@ function updateRate() {
   since = now;
 }
 
-function onVideoFrame() {
+function onVideoFrame(now, metadata) {
+  mediaTime = metadata.mediaTime;
   invalidate();
   if (!video.paused) callback = video.requestVideoFrameCallback(onVideoFrame);
 }
@@ -218,7 +284,10 @@ video.onloadeddata = () => {
   updateTime();
   invalidate();
 };
-video.onseeked = invalidate;
+video.onseeked = () => {
+  mediaTime = video.currentTime;
+  invalidate();
+};
 video.ontimeupdate = updateTime;
 video.onplay = () => {
   frames = 0;
@@ -249,11 +318,13 @@ async function openMedia(blob) {
   video.removeAttribute('src');
   video.load();
   media = null;
+  mediaTime = 0;
   warmup = true;
   a.resetTime();
   b.resetTime();
   useCanvasUpload = false;
   stage.hidden = true;
+  fit();
   if (url) URL.revokeObjectURL(url);
   url = blob ? URL.createObjectURL(blob) : null;
   const isVideo = blob && (blob.type.startsWith('video/') || /\.(mkv|mov|mp4|m4v|webm|ogv)$/i.test(blob.name));

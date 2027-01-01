@@ -9,8 +9,8 @@ const read = file => readFile(new URL('./models/' + file, import.meta.url), 'utf
 const readBundled = id => readFile(new URL('../../extension/' + FSRX.modelPath(id), import.meta.url), 'utf8');
 const liveActionModels = ['liveactionsr-balanced', 'liveactionsr-quality'];
 
-test('LiveActionSR is a custom model choice for global and site settings', () => {
-  for (const model of liveActionModels) {
+test('LiveActionSR, WebSR and Anime4K are custom choices for global and site settings', () => {
+  for (const model of [...liveActionModels, 'websr/cnn-xs', 'websr/cnn-s', 'websr/cnn-m', 'anime4k/cnn-2x-m', 'anime4k/cnn-2x-l']) {
     const settings = FSRX.sanitizeSettings({ model, sharpness: 0.35, compare: true });
     assert.equal(settings.model, model);
     assert.equal(settings.preset, FSRX.CUSTOM_PRESET);

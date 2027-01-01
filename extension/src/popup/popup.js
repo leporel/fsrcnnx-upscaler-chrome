@@ -3,6 +3,7 @@
 (() => {
   const {
     MESSAGES, MODELS, PRESETS, SCALERS, CUSTOM_PRESET,
+    SAVED_PRESETS_KEY, PRESET_NAME_LIMIT, sanitizeSavedPresets, matchesPreset, applyPresetValues,
     loadStore, resolveConfig, sanitizeSettings, applyPreset, siteKeyFromUrl, STORE_KEYS,
     isExpectedNoReceiver, sendToWorker, errorMessage, formatSize, formatFrameGen,
   } = globalThis.FSRX;
@@ -27,6 +28,14 @@
     presets: $('presets'),
     customPreset: $('customPreset'),
     presetHint: $('presetHint'),
+    addPreset: $('addPreset'),
+    updatePreset: $('updatePreset'),
+    presetActions: $('presetActions'),
+    presetForm: $('presetForm'),
+    presetName: $('presetName'),
+    savePreset: $('savePreset'),
+    deletePreset: $('deletePreset'),
+    presetPrompt: $('presetPrompt'),
     compare: $('compare'),
     showHud: $('showHud'),
     upscale: $('upscale'),
@@ -34,10 +43,9 @@
     skipDuplicates: $('skipDuplicates'),
     skipDuplicatesRow: $('skipDuplicatesRow'),
     model: $('model'),
-    sharpness: $('sharpness'),
-    sharpnessValue: $('sharpnessValue'),
-    antiring: $('antiring'),
-    antiringValue: $('antiringValue'),
+    sliders: ['sharpness', 'antiring', 'grainRecovery', 'filmGrain'].map(field => ({
+      field, input: $(field), output: $(field + 'Value'),
+    })),
     scaler: $('scaler'),
     error: $('error'),
     gpu: $('gpu'),
@@ -53,6 +61,8 @@
     siteKey: null,
     store: null,
     session: null,
+    savedPresets: [],
+    lastPresetName: null,
   };
 
   // ---- helpers -------------------------------------------------------------
@@ -134,18 +144,108 @@
     return resolveConfig(state.store, state.siteKey).settings;
   }
 
+  function presetButton(label) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.role = 'radio';
+    button.textContent = label;
+    return button;
+  }
+
+  function setSavedPresets(presets) {
+    state.savedPresets = presets;
+    if (state.lastPresetName && !presets.some(({ name }) => name === state.lastPresetName)) {
+      state.lastPresetName = null;
+    }
+    const builtIns = Object.entries(PRESETS).map(([id, preset]) => {
+      const button = presetButton(preset.label);
+      button.dataset.preset = id;
+      return button;
+    });
+    const saved = presets.map(({ name }) => {
+      const button = presetButton(name);
+      button.dataset.name = name;
+      button.setAttribute('aria-label', `Мой пресет «${name}»`);
+      return button;
+    });
+    ui.presets.replaceChildren(...builtIns, ...saved);
+    renderSaveAction();
+  }
+
+  function renderPresets(settings) {
+    // An explicit choice wins when several presets have identical image controls.
+    const previous = state.savedPresets.find(({ name }) => name === state.lastPresetName);
+    const custom = settings.preset === CUSTOM_PRESET;
+    let selected = previous && matchesPreset(settings, previous.values) ? previous : null;
+    if (!selected && (custom || state.lastPresetName === null)) {
+      selected = state.savedPresets.find(({ values }) => matchesPreset(settings, values));
+    }
+    if (selected) state.lastPresetName = selected.name;
+    let active;
+    for (const button of ui.presets.children) {
+      const checked = selected ? button.dataset.name === selected.name : button.dataset.preset === settings.preset;
+      button.setAttribute('aria-checked', String(checked));
+      button.tabIndex = checked ? 0 : -1;
+      if (checked) active = button;
+    }
+    if (!active) ui.presets.firstElementChild.tabIndex = 0;
+    else if (active.offsetTop < ui.presets.scrollTop) {
+      ui.presets.scrollTop = active.offsetTop;
+    } else if (active.offsetTop + active.offsetHeight > ui.presets.scrollTop + ui.presets.clientHeight) {
+      ui.presets.scrollTop = active.offsetTop + active.offsetHeight - ui.presets.clientHeight;
+    }
+    ui.customPreset.hidden = !custom || Boolean(selected);
+    ui.deletePreset.hidden = !selected;
+    ui.updatePreset.hidden = !previous || Boolean(selected);
+    const model = MODELS[settings.model].label;
+    if (selected) ui.presetHint.textContent = model;
+    else if (previous) ui.presetHint.textContent = `«${previous.name}» · изменён`;
+    else ui.presetHint.textContent = custom ? `${model} · свои настройки` : PRESETS[settings.preset].hint;
+  }
+
+  function renderSaveAction() {
+    const name = ui.presetName.value.trim();
+    const exists = state.savedPresets.some((entry) => entry.name === name);
+    ui.savePreset.textContent = exists ? 'Обновить' : 'Сохранить';
+    ui.savePreset.disabled = !name;
+  }
+
+  function showPresetRow(row) {
+    for (const element of [ui.presetActions, ui.presetForm, ui.presetPrompt]) {
+      element.hidden = element !== row;
+    }
+    ui.addPreset.setAttribute('aria-expanded', String(row === ui.presetForm));
+  }
+
+  function promptPreset(action, name) {
+    const label = action === 'delete' ? 'Удалить' : 'Обновить';
+    ui.presetPrompt.dataset.action = action;
+    ui.presetPrompt.dataset.name = name;
+    $('presetQuestion').textContent = `${label} «${name}»?`;
+    $('confirmPreset').textContent = label;
+    showPresetRow(ui.presetPrompt);
+    $('cancelPrompt').focus();
+  }
+
+  function saveNamedPreset(name) {
+    return writePresets([...state.savedPresets, { name, values: currentSettings() }], name);
+  }
+
+  async function writePresets(presets, name) {
+    const saved = sanitizeSavedPresets(presets);
+    await chrome.storage.local.set({ [SAVED_PRESETS_KEY]: saved });
+    state.lastPresetName = name;
+    setSavedPresets(saved);
+    renderPresets(currentSettings());
+    showPresetRow(ui.presetActions);
+    (ui.presets.querySelector('[aria-checked="true"]') ?? ui.addPreset).focus();
+  }
+
   // ---- rendering -----------------------------------------------------------
 
   function renderSettings(config) {
     const { settings } = config;
-    for (const button of ui.presets.children) {
-      button.setAttribute('aria-checked', String(button.dataset.preset === settings.preset));
-    }
-    const custom = settings.preset === CUSTOM_PRESET;
-    ui.customPreset.hidden = !custom;
-    ui.presetHint.textContent = custom
-      ? `${MODELS[settings.model].label} · свои настройки`
-      : PRESETS[settings.preset].hint;
+    renderPresets(settings);
     ui.scope.textContent = config.ownSettings ? state.siteKey : 'Общие';
     ui.scope.classList.toggle('site-scope', config.ownSettings);
     ui.compare.checked = settings.compare;
@@ -159,19 +259,20 @@
     ui.skipDuplicatesRow.hidden = !settings.frameGen;
     ui.model.value = settings.model;
     ui.scaler.value = settings.scaler;
-    renderSlider(ui.sharpness, ui.sharpnessValue, settings.sharpness);
-    renderSlider(ui.antiring, ui.antiringValue, settings.antiring);
+    for (const slider of ui.sliders) renderSlider(slider, settings[slider.field]);
   }
 
-  function renderSlider(input, output, value) {
+  function renderSlider({ input, output, field }, value) {
     input.value = String(value);
-    output.textContent = Number(value).toFixed(2);
-    input.style.setProperty('--fill', `${Number(value) * 100}%`);
+    output.textContent = FSRX.formatTuning(field, value);
+    input.setAttribute('aria-valuetext', output.textContent);
+    input.style.setProperty('--fill', `${Math.round(value * 100)}%`);
   }
 
   /** Live label updates while dragging; storage is written once on release. */
-  function bindSlider(input, output, field) {
-    input.addEventListener('input', () => renderSlider(input, output, input.value));
+  function bindSlider(slider) {
+    const { input, field } = slider;
+    input.addEventListener('input', () => renderSlider(slider, input.valueAsNumber));
     input.addEventListener('change', guarded(() =>
       saveSettings({ ...currentSettings(), [field]: Number(input.value) })));
   }
@@ -266,15 +367,6 @@
   // ---- event wiring --------------------------------------------------------
 
   function buildControls() {
-    ui.presets.replaceChildren(...Object.entries(PRESETS).map(([id, preset]) => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.role = 'radio';
-      button.dataset.preset = id;
-      button.textContent = preset.label;
-      button.title = preset.hint;
-      return button;
-    }));
     fillSelect(ui.model, Object.entries(MODELS).map(([id, m]) => [id, `${m.label} · ${m.cost}`]));
     fillSelect(ui.scaler, Object.entries(SCALERS));
     ui.version.textContent = `v${chrome.runtime.getManifest().version}`;
@@ -297,13 +389,12 @@
       const top = above >= gap ? above : rect.bottom + gap;
       tip.style.top = `${Math.max(gap, Math.min(top, innerHeight - tip.offsetHeight - gap))}px`;
     };
-    for (const trigger of document.querySelectorAll('.model-help')) {
-      trigger.addEventListener('pointerenter', show);
-      trigger.addEventListener('pointerleave', hide);
-      trigger.addEventListener('focus', show);
-      trigger.addEventListener('blur', hide);
-      trigger.addEventListener('click', show);
-    }
+    const trigger = document.querySelector('.model-help');
+    trigger.addEventListener('pointerenter', show);
+    trigger.addEventListener('pointerleave', hide);
+    trigger.addEventListener('focus', show);
+    trigger.addEventListener('blur', hide);
+    trigger.addEventListener('click', show);
     document.addEventListener('scroll', hide);
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && !tip.hidden) {
@@ -313,8 +404,68 @@
     });
   }
 
+  function navigatePresets(event) {
+    const buttons = [...ui.presets.children];
+    const index = buttons.indexOf(event.target);
+    if (index < 0) return;
+    let next;
+    switch (event.key) {
+      case 'ArrowLeft': case 'ArrowUp': next = (index + buttons.length - 1) % buttons.length; break;
+      case 'ArrowRight': case 'ArrowDown': next = (index + 1) % buttons.length; break;
+      case 'Home': next = 0; break;
+      case 'End': next = buttons.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    buttons[next].focus();
+    buttons[next].click();
+  }
+
+  function cancelPresetEdit() {
+    showPresetRow(ui.presetActions);
+    ui.addPreset.focus();
+  }
+
+  function bindSavedPresets() {
+    ui.presets.addEventListener('keydown', navigatePresets);
+    ui.presetName.maxLength = PRESET_NAME_LIMIT;
+    ui.presetName.addEventListener('input', renderSaveAction);
+    ui.addPreset.addEventListener('click', () => {
+      if (!ui.presetForm.hidden) return cancelPresetEdit();
+      ui.presetName.value = '';
+      renderSaveAction();
+      showPresetRow(ui.presetForm);
+      ui.presetName.focus();
+    });
+    $('cancelPreset').addEventListener('click', cancelPresetEdit);
+    $('cancelPrompt').addEventListener('click', cancelPresetEdit);
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !ui.presetActions.hidden) return;
+      event.preventDefault();
+      cancelPresetEdit();
+    });
+    ui.presetForm.addEventListener('submit', guarded(async (event) => {
+      event.preventDefault();
+      const name = ui.presetName.value.trim();
+      if (!name || name.length > PRESET_NAME_LIMIT) return;
+      if (state.savedPresets.some((entry) => entry.name === name)) return promptPreset('update', name);
+      await saveNamedPreset(name);
+    }));
+    ui.deletePreset.addEventListener('click', () => promptPreset('delete', state.lastPresetName));
+    ui.updatePreset.addEventListener('click', () => promptPreset('update', state.lastPresetName));
+    $('confirmPreset').addEventListener('click', guarded(async () => {
+      const { name, action } = ui.presetPrompt.dataset;
+      if (action === 'delete') {
+        await writePresets(state.savedPresets.filter((entry) => entry.name !== name), null);
+      } else {
+        await saveNamedPreset(name);
+      }
+    }));
+  }
+
   function bindEvents() {
     bindModelTip();
+    bindSavedPresets();
     ui.globalEnabled.addEventListener('change', guarded(async () => {
       await persist({ globalEnabled: ui.globalEnabled.checked });
       await armAutoStartIfActive();
@@ -326,6 +477,8 @@
     }));
 
     ui.siteOwnSettings.addEventListener('change', guarded(() => {
+      state.lastPresetName = null;
+      showPresetRow(ui.presetActions);
       const profile = siteProfile();
       // Start the site preset from whatever is in effect right now.
       if (ui.siteOwnSettings.checked) profile.settings = { ...currentSettings() };
@@ -339,8 +492,14 @@
     }));
 
     ui.presets.addEventListener('click', guarded((e) => {
-      const id = e.target.closest('button')?.dataset.preset;
-      if (id) return saveSettings(applyPreset(currentSettings(), id));
+      const button = e.target.closest('button');
+      if (!button) return;
+      showPresetRow(ui.presetActions);
+      const { name, preset } = button.dataset;
+      state.lastPresetName = name ?? '';
+      if (preset) return saveSettings(applyPreset(currentSettings(), preset));
+      const saved = state.savedPresets.find((entry) => entry.name === name);
+      if (saved) return saveSettings(applyPresetValues(currentSettings(), saved.values));
     }));
 
     ui.compare.addEventListener('change', guarded(() =>
@@ -358,8 +517,7 @@
       saveSettings({ ...currentSettings(), model: ui.model.value })));
     ui.scaler.addEventListener('change', guarded(() =>
       saveSettings({ ...currentSettings(), scaler: ui.scaler.value })));
-    bindSlider(ui.sharpness, ui.sharpnessValue, 'sharpness');
-    bindSlider(ui.antiring, ui.antiringValue, 'antiring');
+    ui.sliders.forEach(bindSlider);
 
     ui.pick.addEventListener('click', guarded(async () => {
       await sendToWorker({ type: MESSAGES.PICKER_START, tabId: state.tabId });
@@ -373,7 +531,12 @@
     }));
 
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'local' || !STORE_KEYS.some((key) => key in changes)) return;
+      if (area !== 'local') return;
+      if (SAVED_PRESETS_KEY in changes) {
+        setSavedPresets(sanitizeSavedPresets(changes[SAVED_PRESETS_KEY].newValue));
+        renderPresets(currentSettings());
+      }
+      if (!STORE_KEYS.some((key) => key in changes)) return;
       loadStore().then((store) => {
         state.store = store;
         renderStore();
@@ -387,6 +550,8 @@
     state.tabId = tab?.id ?? null;
     state.siteKey = siteKeyFromUrl(tab?.url);
     state.store = await loadStore();
+    const library = await chrome.storage.local.get(SAVED_PRESETS_KEY);
+    setSavedPresets(sanitizeSavedPresets(library[SAVED_PRESETS_KEY]));
     ui.siteName.textContent = state.siteKey ?? 'Неподдерживаемая страница';
     ui.siteCard.classList.toggle('unavailable', !state.siteKey);
     setParked(ui.siteCard.querySelectorAll('.row'), !state.siteKey);

@@ -2,9 +2,11 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname } from 'node:path';
+import { websrModels } from './preview/websr.mjs';
 
 const root = new URL('../', import.meta.url);
 const page = 'tools/preview.html';
+const weights = new Set(Object.values(websrModels).map(model => 'tools/preview/models/' + model.file));
 const types = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -20,7 +22,8 @@ function isPreviewAsset(path) {
   return path === page || path === 'test.png'
     || /^tools\/preview\/[\w-]+\.(mjs|css)$/.test(path)
     || /^tools\/preview\/models\/[\w-]+\.(glsl|json)$/.test(path)
-    || path === 'tools/preview/models/websr.js' || path === 'tools/preview/models/gan-s.bin'
+    || weights.has(path)
+    || /^extension\/vendor\/websr\/(websr\.js|cnn-(xs|s|m)\.bin|cnn-2x-(m|l)-an\.json)$/.test(path)
     || /^extension\/vendor\/liveactionsr\/(balanced|quality)\.json$/.test(path)
     || /^extension\/src\/(shared|content)\/[\w-]+\.js$/.test(path)
     || /^extension\/shaders\/[\w-]+\.glsl$/.test(path);

@@ -161,11 +161,15 @@
     };
   }
 
-  /** Run only when the player would also activate the standard film upscaler. */
+  /** Match the standard film upscaler's activation threshold. */
+  function canUpscale(renderer, output, yuv) {
+    return output.w > yuv.w * MIN_SCALE && output.h > yuv.h * MIN_SCALE &&
+      Math.max(yuv.w, yuv.h) * 2 <= renderer.maxTextureSize;
+  }
+
   function run(renderer, network, encoder, output, yuv) {
     const w = yuv.w * 2, h = yuv.h * 2;
-    if (output.w <= yuv.w * MIN_SCALE || output.h <= yuv.h * MIN_SCALE ||
-        Math.max(w, h) > renderer.maxTextureSize) return false;
+    if (!canUpscale(renderer, output, yuv)) return false;
     const bindings = prepare(renderer, network, yuv);
     const compute = encoder.beginComputePass();
     for (const [i, layer] of network.layers.entries()) {
@@ -184,5 +188,5 @@
     return true;
   }
 
-  FSRX.lumaCNN = { compile, trimScratch };
+  FSRX.lumaCNN = { compile, trimScratch, canUpscale };
 })();

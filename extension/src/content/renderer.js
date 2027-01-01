@@ -3,8 +3,8 @@
 //
 // Work is split in two stages: process() runs the network once per source
 // frame, composite() only redraws the canvas. Layout changes and A/B dragging
-// re-composite without re-running the network. Both stages record into one
-// command encoder that composite() submits.
+// re-composite without re-running the network. WebSR submits its own passes
+// between source conversion and post-processing on the same queue.
 (() => {
   const FSRX = (globalThis.FSRX ??= {});
   const { getGpu, watchGpu, createRenderPipeline, GpuTimer } = FSRX.gpu;
@@ -153,7 +153,8 @@
       };
       this.processed = null;
       /** Reused result object of process(). */
-      this.result = { luma: null, yuv: null, modelApplied: false, lumaW: 0, lumaH: 0 };
+      this.result = { luma: null, yuv: null, chroma: null, modelApplied: false, lumaW: 0, lumaH: 0 };
+      this.activeRGB = null;
       this.frameIndex = 0;
       this.builtins = null;
       this.encoder = null;
@@ -187,13 +188,13 @@
       this.yuvReal = new RenderTarget(device, FEATURE_FORMAT, 'yuv-real');
       this.yuvMid = new RenderTarget(device, FEATURE_FORMAT, 'yuv-mid');
       this.sharpenParams = new Float32Array(4);
-      this.compositeParams = new Float32Array(12);
+      this.compositeParams = new Float32Array(16);
       this.sharpenBuffer = this.uniformBuffer(this.sharpenParams.byteLength, 'sharpen');
       this.compositeBuffer = this.uniformBuffer(this.compositeParams.byteLength, 'composite');
 
       const convertLayout = this.bindLayout(0, 1);
       const sharpenLayout = this.bindLayout(1, 1);
-      const compositeLayout = this.bindLayout(1, 3);
+      const compositeLayout = this.bindLayout(1, 4);
       const [convert, sharpen, composite] = await Promise.all([
         createRenderPipeline(device, { label: 'convert', code: CONVERT, layout: convertLayout.pipeline, format: FEATURE_FORMAT }),
         createRenderPipeline(device, { label: 'sharpen', code: SHARPEN, layout: sharpenLayout.pipeline, format: LUMA_FORMAT }),
@@ -252,6 +253,9 @@
 
     /** Decode a bundled model before compiling its GPU resources. */
     static parseModel(modelId, source) {
+      if (FSRX.MODELS[modelId].family === 'websr') {
+        return { weights: FSRX.WebSRCNN.parseWeights(modelId, source) };
+      }
       if (FSRX.MODELS[modelId].family === 'liveactionsr') {
         return { layers: FSRX.lumaWeights.liveAction(source) };
       }
@@ -261,12 +265,17 @@
     /** Concurrent requests share a compiled model with run() and destroy() methods. */
     loadModel(modelId, data) {
       if (!this.models.has(modelId)) {
-        const pending = Array.isArray(data) ? this.compileModel(data) : FSRX.lumaCNN.compile(this.device, data);
+        const pending = this.compileNetwork(modelId, data);
         // A failed compile must not poison the cache for a later retry.
         pending.catch(() => this.models.delete(modelId));
         this.models.set(modelId, pending);
       }
       return this.models.get(modelId);
+    }
+
+    async compileNetwork(modelId, data) {
+      if (FSRX.MODELS[modelId]?.family === 'websr') return new FSRX.WebSRCNN(this.device, modelId, data.weights);
+      return Array.isArray(data) ? this.compileModel(data) : FSRX.lumaCNN.compile(this.device, data);
     }
 
     async compileModel(hookPasses) {
@@ -326,12 +335,13 @@
      *   device pixels (mpv's OUTPUT), used by WHEN conditions
      * @param {{run: Function, destroy: Function} | null} model - compiled model or null to bypass
      * @param {number} sharpness
-     * @param {{srcW: number, srcH: number, real?: boolean}} frame - source size;
-     *   `real: false` marks an interpolated frame, which A/B never shows as original
+     * @param {{srcW: number, srcH: number, real?: boolean, enhanced?: GPUTexture | null, mediaTime?: number}} frame
+     *   Source size and optional precomputed RGB prediction shared by preview panels.
+     *   `real: false` marks an interpolated frame, which A/B never shows as original.
      * @returns {{modelApplied: boolean, lumaW: number, lumaH: number}}
      */
-    process(source, output, model, sharpness, { srcW, srcH, real = true }) {
-      const encoder = this.beginFrame();
+    process(source, output, model, sharpness, { srcW, srcH, real = true, enhanced = null, mediaTime = 0 }) {
+      let encoder = this.beginFrame();
       try {
         const yuv = real ? this.yuvReal : this.yuvMid;
         yuv.resize(srcW, srcH);
@@ -340,7 +350,22 @@
         this.bound.clear();
         this.bound.set(LUMA, yuv);
         this.usedNames.clear();
-        const modelApplied = model ? model.run(this, encoder, output, yuv) : false;
+        const rgb = !enhanced && model?.runRGB && FSRX.lumaCNN.canUpscale(this, output, yuv) ? model : null;
+        if (this.activeRGB && this.activeRGB !== rgb) this.activeRGB.release();
+        this.activeRGB = rgb;
+        if (rgb) {
+          // Keep the first pass timestamp and original YUV for A/B and anti-ringing.
+          this.device.queue.submit([encoder.finish()]);
+          encoder = this.encoder = this.device.createCommandEncoder();
+          enhanced = rgb.runRGB(source);
+        }
+        if (enhanced) {
+          const target = this.acquireTarget('RGB', enhanced.width, enhanced.height, [yuv]);
+          this.drawConvert(encoder, enhanced, target);
+          this.bound.set(LUMA, target);
+        }
+        const modelApplied = Boolean(enhanced || model?.run?.(this, encoder, output, yuv));
+        const chroma = enhanced ? this.bound.get(LUMA) : yuv;
         if (this.cnnBindings && (!modelApplied || this.cnnBindings.network !== model)) {
           this.cnnBindings = null;
           if (this.ownsScratch) FSRX.lumaCNN.trimScratch(this.scratch, []);
@@ -352,6 +377,8 @@
         const { result } = this;
         result.luma = luma;
         result.yuv = yuv;
+        result.chroma = chroma;
+        result.mediaTime = mediaTime;
         result.modelApplied = modelApplied;
         result.lumaW = luma.w;
         result.lumaH = luma.h;
@@ -367,7 +394,7 @@
     /**
      * Draws the last processed frame onto the canvas and submits the frame.
      * @param {{outW: number, outH: number, crop: {x: number, y: number, w: number, h: number}}} layout
-     * @param {{antiring: number, scaler: string, split: number}} options
+     * @param {{antiring: number, grainRecovery?: number, filmGrain?: number, scaler: string, split: number}} options
      */
     composite(layout, options) {
       if (!this.processed) return;
@@ -384,9 +411,12 @@
         p[8] = options.antiring;
         p[9] = options.split;
         p[10] = SCALER_IDS[options.scaler] ?? 0;
+        p[11] = this.processed.modelApplied ? (options.grainRecovery ?? 0) : 0;
+        p[12] = options.filmGrain ?? 0;
+        p[13] = this.processed.mediaTime;
         this.device.queue.writeBuffer(this.compositeBuffer, 0, p);
         this.inputs.length = 0;
-        this.inputs.push(luma, yuv, original);
+        this.inputs.push(luma, yuv, original, this.processed.chroma);
         const { pipeline, binds } = this.builtins.composite;
         const pass = encoder.beginRenderPass({
           colorAttachments: [{
@@ -613,7 +643,7 @@
       label,
       size: [w, h],
       format: SOURCE_FORMAT,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
     });
   }
 

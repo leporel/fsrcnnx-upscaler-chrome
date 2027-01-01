@@ -1,5 +1,6 @@
 import { decodeWeights } from './weights.mjs';
 import { loadRGB } from './rgb.mjs';
+import { websrModels } from './websr.mjs';
 
 const networks = {
   art16: { label: 'ArtCNN C4F16', family: 'art', file: 'art16.glsl' },
@@ -7,10 +8,13 @@ const networks = {
   artDS: { label: 'ArtCNN C4F32 DS', family: 'art', file: 'artDS.glsl' },
   cunny: { label: 'CuNNy 4×32 B', family: 'cunny', file: 'cunny.glsl' },
   anime4k: { label: 'Anime4K CNN UL · RGB', family: 'rgb' },
-  gan: { label: 'WebSR GAN-S · RGB', family: 'rgb' },
+  ...websrModels,
 };
 const models = { original: { label: 'Original' }, ...FSRX.MODELS, ...networks };
-const neutral = { sharpness: 0, antiring: 0, scaler: 'catmull-rom' };
+for (const [id, model] of Object.entries(FSRX.MODELS)) {
+  if (model.family === 'websr') models[id] = { ...model, label: `${model.label} (2×, ${model.weightKB} KB)` };
+}
+const neutral = { sharpness: 0, antiring: 0, grainRecovery: 0, filmGrain: 0, scaler: 'catmull-rom' };
 const presets = {
   original: { ...neutral, model: 'original', label: 'Original' },
   ...FSRX.PRESETS,
@@ -31,9 +35,9 @@ async function compile(renderer, id) {
   const bundled = Object.hasOwn(FSRX.MODELS, id);
   const response = await fetch(bundled ? '../extension/' + FSRX.modelPath(id) : 'preview/models/' + file);
   if (!response.ok) throw new Error(file + ' unavailable: ' + response.status);
-  const text = await response.text();
-  const data = bundled ? FSRX.Renderer.parseModel(id, text) : {
-    layers: decodeWeights(family, text),
+  const source = file.endsWith('.bin') ? await response.arrayBuffer() : await response.text();
+  const data = bundled ? FSRX.Renderer.parseModel(id, source) : {
+    layers: decodeWeights(family, source),
     zeroPad: family === 'art',
     residual: family === 'art' ? 'none' : 'tanh',
   };
@@ -91,8 +95,9 @@ export class Panel {
 
   select(id) {
     this.base = id;
-    const { model, sharpness, antiring, scaler } = presets[id];
-    this.settings = { model, sharpness, antiring, scaler };
+    const preset = presets[id];
+    this.settings = { model: preset.model };
+    for (const key of Object.keys(neutral)) this.settings[key] = preset[key];
     this.sync();
   }
 
@@ -105,7 +110,10 @@ export class Panel {
     for (const [key, value] of entries) {
       const field = fields[key];
       field.value = value;
-      if (field.type === 'range') field.nextElementSibling.value = value.toFixed(2);
+      if (field.type !== 'range') continue;
+      const text = FSRX.formatTuning(key, value);
+      field.nextElementSibling.value = text;
+      field.setAttribute('aria-valuetext', text);
     }
   }
 
@@ -161,7 +169,7 @@ export class Panel {
       this.canvas.width = output.w;
       this.canvas.height = output.h;
     }
-    const input = this.rgb ? { srcW: output.w, srcH: output.h } : frame;
+    const input = this.rgb ? { ...frame, enhanced: this.rgb.output } : frame;
     const result = this.renderer.process(texture, output, this.model, this.settings.sharpness, input);
     this.renderer.composite(layout, { ...this.settings, split: -1 });
     if (this.model && (!result.modelApplied || result.lumaW !== output.w || result.lumaH !== output.h)) {
