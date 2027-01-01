@@ -3,10 +3,16 @@
   Frame generation smoke test: builds the vendored Framegen runtime on the
   extension's shared device, interpolates between the test frame and a shifted
   copy, upscales the mid through the renderer, and checks the duplicate/cut
-  classifier. Run with: python tools/parity/run_parity.py --page framegen
+  classifier. Run with: python tools/parity/run_parity.py --gpu --page framegen?playback
 -->
 <html><body><pre id="log"></pre><div id="imgs"></div>
 <script>
+if (location.search.includes('blockWasm')) {
+  const csp = document.createElement('meta');
+  csp.httpEquiv = 'Content-Security-Policy';
+  csp.content = "script-src 'self' 'unsafe-inline'";
+  document.head.appendChild(csp);
+}
 // Minimal extension API stand-ins for running content scripts in a page.
 const memoryStore = {};
 globalThis.chrome = {
@@ -31,14 +37,17 @@ globalThis.chrome = {
 <script src="../../extension/src/content/frame-diff.js"></script>
 <script src="../../extension/src/content/framegen.js"></script>
 <script src="../../extension/src/content/interpolator.js"></script>
+<script src="../../extension/src/content/frame-scheduler.js"></script>
+<script src="../../extension/src/content/budget-guard.js"></script>
+<script src="../../extension/src/content/interp-controller.js"></script>
 <script src="test-frame.js"></script>
 <script>
 // ?scale=N renders the frame N times larger, ?shift=PX sets the motion between the pair.
 const params = new URLSearchParams(location.search);
 const SCALE = Number(params.get('scale') || 1);
 const SHIFT = Number(params.get('shift') || 8);
-const FG_W = SRC_W * SCALE;
-const FG_H = SRC_H * SCALE;
+const FG_W = (params.has('portrait') ? SRC_H : SRC_W) * SCALE;
+const FG_H = (params.has('portrait') ? SRC_W : SRC_H) * SCALE;
 
 /**
  * Canvas "video": the test frame at a horizontal offset, or a flat colour.
@@ -66,6 +75,77 @@ function frameVariant(base, dx, { fill = null, mouth = false, noise = false } = 
   return c;
 }
 
+async function waitReady(interp) {
+  const deadline = performance.now() + 60000;
+  while (!interp.ready && !interp.error) {
+    if (performance.now() > deadline) throw new Error('Stream startup timed out');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  if (interp.error) throw interp.error;
+}
+
+// Verify input recycling and consecutive pairs through the same callbacks
+// used by a playing session. The source is a real, local HTMLVideoElement.
+async function playback(gpu, base) {
+  const c = frameVariant(base, 0);
+  const video = document.createElement('video');
+  video.srcObject = c.captureStream(0);
+  video.muted = true;
+  const [track] = video.srcObject.getVideoTracks();
+  const controller = new FSRX.InterpolationController(gpu, video, {
+    skipDuplicates: true, animationMode: true, onStateChange() {},
+  });
+  try {
+    const playing = video.play();
+    track.requestFrame();
+    await playing;
+    controller.onVideoFrame(0, { mediaTime: 0, presentedFrames: 0 });
+    const interp = controller.interpolator;
+    await waitReady(interp);
+    let mids = 0;
+    for (let i = 1; i <= 20; i++) {
+      const painted = new Promise(resolve => video.requestVideoFrameCallback(resolve));
+      c.getContext('2d').drawImage(base, (i % 5) * SHIFT, 0, FG_W, FG_H);
+      track.requestFrame();
+      await painted;
+      const now = i * 40;
+      if (!controller.onVideoFrame(now, { mediaTime: i * 0.04, presentedFrames: i })) {
+        throw new Error(controller.note || 'Frame was not queued');
+      }
+      await gpu.device.queue.onSubmittedWorkDone();
+      // mapAsync callbacks can run a task after the queue completion.
+      const newest = controller.scheduler.frames.at(-1);
+      if (!newest.first) {
+        const deadline = performance.now() + 200;
+        while (!newest.cls && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 1));
+        if (!newest.cls) throw new Error('Missing classification');
+      }
+      for (let tick = now; tick < now + 40; tick += 10) {
+        const action = controller.tick(tick);
+        if (!action) continue;
+        if (!controller.sourceFor(action)) throw new Error(controller.note);
+        if (action.kind === 'mid') mids++;
+      }
+    }
+    await gpu.device.queue.onSubmittedWorkDone();
+    harness.log(`playback: ${mids} mids on ${interp.model}`);
+    if (mids < 5 || !controller.active) throw new Error(controller.note || 'No sustained interpolation');
+    if (gpu.hasTimestamps && (!controller.guard.prep.samples || !controller.guard.run.samples)) {
+      throw new Error('Missing GPU budget samples');
+    }
+    if (params.has('switch') && interp.model === 'fg2') {
+      controller.restart(FG_W, FG_H, true);
+      await waitReady(interp);
+      if (interp.model !== 'fg2s') throw new Error('Failed to switch to FG2s');
+      harness.log('switched to FG2s');
+    }
+  } finally {
+    controller.destroy();
+    track.stop();
+    video.srcObject = null;
+  }
+}
+
 (async () => {
   try {
     const base = await makeTestFrame();
@@ -74,42 +154,56 @@ function frameVariant(base, dx, { fill = null, mouth = false, noise = false } = 
     const r = new FSRX.Renderer(canvas, { onFatal: (err) => harness.log('FATAL ' + err.message) });
     await r.init();
     harness.log(`gpu=${r.gpuName} f16=${r.gpu.hasF16}`);
+    const layout = { outW: OUT_W, outH: OUT_H, frameW: OUT_W, frameH: OUT_H, crop: { x: 0, y: 0, w: 1, h: 1 } };
+    const model = await r.loadModel('fsrcnnx-8', FSRX.mpvHook.parseHookShader(SHADERS['FSRCNNX_x2_8-0-4-1.glsl']));
+    const options = { antiring: 0.5, scaler: 'catmull-rom', split: -1 };
+    if (params.has('blockWasm')) {
+      if (r.gpu.framegen || !r.gpu.framegenError) throw new Error('Expected WebAssembly to be blocked');
+      const size = { w: OUT_W, h: OUT_H };
+      const result = r.process(r.uploadVideo(base), size, model, 0, { srcW: SRC_W, srcH: SRC_H });
+      if (!result.modelApplied) throw new Error('Upscaler failed after WebAssembly rejection');
+      r.composite(layout, options);
+      harness.shot(canvas, 'wasm-blocked');
+      await r.device.queue.onSubmittedWorkDone();
+      if (document.getElementById('log').textContent.includes('FATAL')) throw new Error('GPU validation failed');
+      r.destroy();
+      harness.log('WebAssembly blocked, upscaling OK');
+      harness.log('DONE');
+      await harness.finish();
+      return;
+    }
 
     const classes = [];
     const onClass = (target, seq, cls) => classes.push(`${target.name}=${cls}`);
     const interp = new FSRX.Interpolator(r.gpu, { isIdle: () => false, onMeasure: () => {} });
-    interp.setSourceSize(FG_W, FG_H);
+    interp.setSourceSize(FG_W, FG_H, params.has('light'));
     const t0 = performance.now();
-    while (!interp.ready && !interp.error) await new Promise((res) => setTimeout(res, 50));
-    if (interp.error) throw interp.error;
-    harness.log(`runtime ready in ${Math.round(performance.now() - t0)} ms, model ${interp.sizeKey}`);
+    await waitReady(interp);
+    harness.log(`runtime ready in ${Math.round(performance.now() - t0)} ms, model ${interp.model}`);
+    if (params.has('light') && interp.model !== 'fg2s') throw new Error('Expected FG2s');
 
     // Real frames arrive ~40 ms apart; give each statistic time to come back
     // (back-to-back pushes would exhaust the readback slots).
     const push = async (canvas, name, seq) => {
-      const slot = interp.pushFrame(canvas, { name }, seq, onClass);
+      const video = new VideoFrame(canvas, { timestamp: seq * 40000 });
+      let slot;
+      try {
+        slot = interp.pushFrame(video, { name, media: seq * 0.04 }, seq, onClass, true);
+      } finally {
+        video.close();
+      }
       await r.device.queue.onSubmittedWorkDone();
       await new Promise((res) => setTimeout(res, 40));
       return slot;
     };
     const fA = await push(frameVariant(base, 0), 'first', 1);
     const fB = await push(frameVariant(base, SHIFT), 'shifted(motion)', 2);
-    const fDup = await push(frameVariant(base, SHIFT), 'same(dup)', 3);
-    const fMouth = await push(frameVariant(base, SHIFT, { mouth: true }), 'mouth(motion)', 4);
-    const fNoisy = await push(frameVariant(base, SHIFT, { mouth: true, noise: true }), 'noisy(dup)', 5);
-    const fCut = await push(frameVariant(base, 0, { fill: '#d0d0d0' }), 'flat(cut)', 6);
 
-    const layout = { outW: OUT_W, outH: OUT_H, frameW: OUT_W, frameH: OUT_H, crop: { x: 0, y: 0, w: 1, h: 1 } };
-    const model = await r.loadModel('fsrcnnx-8', FSRX.mpvHook.parseHookShader(SHADERS['FSRCNNX_x2_8-0-4-1.glsl']));
-    const options = { antiring: 0.5, scaler: 'catmull-rom', split: -1 };
     const frame = { srcW: FG_W, srcH: FG_H };
-    for (const [label, tex, real] of [
-      ['real-a', fA.texture, true],
-      ['mid-0.25', interp.mid(fA, fB, 0.25), false],
-      ['mid-0.5', interp.mid(fA, fB, 0.5), false],
-      ['mid-0.75', interp.mid(fA, fB, 0.75), false],
-      ['real-b', fB.texture, true],
-    ]) {
+    for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+      const real = t === 0 || t === 1;
+      const tex = real ? (t ? fB : fA).texture : interp.mid(fA, fB, t);
+      const label = real ? (t ? 'real-b' : 'real-a') : 'mid-' + t;
       r.process(tex, { w: OUT_W, h: OUT_H }, model, 0, { ...frame, real });
       r.composite(layout, options);
       harness.shot(canvas, label);
@@ -120,12 +214,23 @@ function frameVariant(base, dx, { fill = null, mouth = false, noise = false } = 
     r.composite(layout, { ...options, split: 0.5 });
     harness.shot(canvas, 'ab-during-mid');
 
+    const fDup = await push(frameVariant(base, SHIFT), 'same(dup)', 3);
+    const fMouth = await push(frameVariant(base, SHIFT, { mouth: true }), 'mouth', 4);
+    const fNoisy = await push(frameVariant(base, SHIFT, { mouth: true, noise: true }), 'noisy(dup)', 5);
+    const fCut = await push(frameVariant(base, 0, { fill: '#d0d0d0' }), 'flat(cut)', 6);
     await r.device.queue.onSubmittedWorkDone();
     await new Promise((res) => setTimeout(res, 200));
     harness.log(`classes: ${classes.join(' ')}`);
+    if (interp.error) throw interp.error;
+    if (!classes.includes('same(dup)=dup')) throw new Error('Missed duplicate');
+    if (classes.includes('mouth=dup')) throw new Error('Skipped a changed drawing');
+    if (!classes.includes('flat(cut)=cut')) throw new Error('Missed scene cut');
     harness.log(`textures=${interp.textureBytes} bytes`);
     [fA, fB, fDup, fMouth, fNoisy, fCut].forEach((s) => interp.release(s));
     interp.destroy();
+    if (params.has('playback')) await playback(r.gpu, base);
+    if (document.getElementById('log').textContent.includes('FATAL')) throw new Error('GPU validation failed');
+    r.destroy();
     harness.log('DONE');
   } catch (e) { harness.log('ERROR ' + e.message + '\n' + e.stack); }
   await harness.finish();

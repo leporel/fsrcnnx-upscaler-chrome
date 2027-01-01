@@ -17,10 +17,9 @@
   const lostListeners = new Set();
   const errorListeners = new Set();
 
-  function describeAdapter(adapter) {
-    const info = adapter.info ?? {};
+  function describeAdapter(info = {}) {
     const name = info.description || [info.vendor, info.architecture].filter(Boolean).join(' ');
-    return name || 'Unknown GPU';
+    return name;
   }
 
   async function requestGpu() {
@@ -35,11 +34,23 @@
     const onWindows = navigator.userAgentData?.platform === 'Windows';
     const adapter = await navigator.gpu.requestAdapter(onWindows ? undefined : { powerPreference: 'high-performance' });
     if (!adapter) throw new Error('Видеокарта не найдена для WebGPU (она в чёрном списке Chrome или драйвер устарел)');
-    const requiredFeatures = OPTIONAL_FEATURES.filter((f) => adapter.features.has(f));
+    // FlyHigh owns its WebGPU device. The renderer must use the very same
+    // device to sample the stream's textures, even when ×2 is enabled later.
+    let framegen = null;
+    let framegenError = null;
+    if (FSRX.framegen) {
+      try {
+        framegen = await FSRX.framegen.createBackend(adapter.info);
+      } catch (err) {
+        // Pages that block WebAssembly can still run the upscaler.
+        framegenError = err;
+        console.warn('[FSRCNNX] FlyHigh unavailable', err);
+      }
+    }
     let device;
     try {
-      device = await adapter.requestDevice({
-        requiredFeatures,
+      device = framegen?.device ?? await adapter.requestDevice({
+        requiredFeatures: OPTIONAL_FEATURES.filter((f) => adapter.features.has(f)),
         requiredLimits: { maxTextureDimension2D: adapter.limits.maxTextureDimension2D },
       });
     } catch (err) {
@@ -47,12 +58,15 @@
     }
     const gpu = {
       device,
-      name: describeAdapter(adapter),
+      name: framegen?.name || describeAdapter(adapter.info) || 'Unknown GPU',
+      framegen,
+      framegenError,
       format: navigator.gpu.getPreferredCanvasFormat(),
       hasTimestamps: device.features.has('timestamp-query'),
       hasF16: device.features.has('shader-f16'),
     };
     device.lost.then((info) => {
+      framegen?.free();
       // The next getGpu() starts over with a fresh device.
       if (pending && gpu === currentGpu) pending = null;
       currentGpu = null;
@@ -154,7 +168,7 @@
   }
 
   /**
-   * Runs async GPU work inside a validation error scope, so its errors reject
+   * Runs async GPU work inside validation and memory scopes, so errors reject
    * the returned promise instead of reaching the device-wide handler (which
    * ends the session). Errors of unrelated work that happens to be encoded
    * while `task` awaits land here too; only use it for optional work.
@@ -164,15 +178,15 @@
    * @returns {Promise<T>}
    */
   async function scoped(device, task) {
+    device.pushErrorScope('out-of-memory');
     device.pushErrorScope('validation');
-    let result;
     try {
-      result = await task();
+      return await task();
     } finally {
-      const error = await device.popErrorScope();
-      if (error) throw new Error(`Ошибка видеокарты: ${error.message}`);
+      const [validation, memory] = await Promise.all([device.popErrorScope(), device.popErrorScope()]);
+      if (memory) throw new Error('Недостаточно видеопамяти для удвоения кадров');
+      if (validation) throw new Error(`Ошибка видеокарты: ${validation.message}`);
     }
-    return result;
   }
 
   /** Exponential moving average with an unweighted first sample. */
@@ -321,5 +335,5 @@
     }
   }
 
-  FSRX.gpu = { getGpu, watchGpu, createRenderPipeline, createComputePipeline, scoped, Ema, GpuTimer };
+  FSRX.gpu = { getGpu, watchGpu, describeAdapter, createRenderPipeline, createComputePipeline, scoped, Ema, GpuTimer };
 })();

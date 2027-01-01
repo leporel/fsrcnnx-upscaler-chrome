@@ -6,6 +6,7 @@ package shows up here instead of after the upload.
 Usage: python tools/package.py
 """
 import json
+import re
 import sys
 import zipfile
 from pathlib import Path
@@ -33,7 +34,7 @@ def release_manifest() -> dict:
     """Remove development labels without changing the unpacked extension."""
     manifest = json.loads((EXTENSION_DIR / "manifest.json").read_text(encoding="utf-8"))
     for fields, key in ((manifest, "name"), (manifest["action"], "default_title")):
-        fields[key] = fields[key].replace(" (dev)", "")
+        fields[key] = re.sub(r" \(dev\)", "", fields[key], flags=re.IGNORECASE)
     return manifest
 
 

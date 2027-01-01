@@ -73,23 +73,16 @@
         </span>
         <span class="switch"><input type="checkbox" id="upscale"><span class="track"><span class="thumb"></span></span></span>
       </label>
-      <label class="row" title="Нейросеть дорисовывает промежуточный кадр между каждыми двумя кадрами видео: 24 кадра/с превращаются в 48. Лучше всего смотрится на мониторе 120/144 Гц. Картинка отстаёт от звука примерно на полкадра (около 20 мс). На резкой смене сцены промежуточный кадр не рисуется. Если видеокарта не успевает, режим отключится сам.">
+      <label class="row" title="Нейросеть дорисовывает промежуточные кадры, например с 24 до 48 кадров/с. На смене сцены кадр не дорисовывается. Если видеокарта не успевает, расширение пробует облегчённую модель FG2s. Если и она не справляется, удвоение отключается.">
         <span>
           <span class="row-title">Удвоение кадров ×2</span>
           <span class="row-hint muted">Увеличение плавности движения</span>
         </span>
         <span class="switch"><input type="checkbox" id="frameGen"><span class="track"><span class="thumb"></span></span></span>
       </label>
-      <label class="row" id="skipDuplicatesRow" title="Находит кадры, которые повторяют предыдущий (так часто рисуют аниме: каждый рисунок держится 2 кадра). Такой кадр не прогоняется через нейросеть заново, а между двумя одинаковыми кадрами не дорисовывается промежуточный: картинка просто держится. Экономит видеокарту и убирает лишнюю работу. Если выключить, каждый кадр идёт через всю обработку, даже если он не изменился.">
-        <span>
-          <span class="row-title">Пропускать повторы кадров</span>
-          <span class="row-hint muted">Не обрабатывать заново одинаковые кадры</span>
-        </span>
-        <span class="switch"><input type="checkbox" id="skipDuplicates"><span class="track"><span class="thumb"></span></span></span>
-      </label>
     </section>
 
-    <section class="block needs-upscale">
+    <section class="block">
       <div class="block-head">
         <div class="setting-name">
           <h2>Пресет</h2>
@@ -127,6 +120,7 @@
         <span>Дополнительно</span>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10l4 4 4-4"/></svg>
       </summary>
+      <h2>Увеличение и масштабирование</h2>
       <div class="field needs-upscale">
         <div class="setting-name">
           <label for="model">Модель</label>
@@ -154,6 +148,21 @@
         <label for="scaler">Итоговое масштабирование</label>
         <select id="scaler"></select>
       </div>
+      <h2>Генерация кадров ×2</h2>
+      <label class="row" title="При удвоении кадров повторный кадр не обрабатывается заново. Между одинаковыми кадрами промежуточный кадр не создаётся.">
+        <span>
+          <span class="row-title">Пропускать повторы кадров</span>
+          <span class="row-hint muted">Не обрабатывать заново одинаковые кадры</span>
+        </span>
+        <span class="switch"><input type="checkbox" id="skipDuplicates"><span class="track"><span class="thumb"></span></span></span>
+      </label>
+      <label class="row" title="При удвоении кадров в анимации до 30 кадров/с сохраняет ритм рисунков. Если рисунок держится несколько кадров, следующий появляется без промежуточного кадра.">
+        <span>
+          <span class="row-title">Режим анимации</span>
+          <span class="row-hint muted">Не смешивать повторяющийся рисунок со следующим</span>
+        </span>
+        <span class="switch"><input type="checkbox" id="animationMode"><span class="track"><span class="thumb"></span></span></span>
+      </label>
     </details>
 
     <section class="card toggles">

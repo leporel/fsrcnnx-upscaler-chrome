@@ -1,36 +1,36 @@
-"""Downloads the pinned Framegen runtime + weights into extension/vendor/framegen
-and verifies every file against the SHA-256 recorded in VERSION.
+"""Restore Framegen from GitHub or verify the local bundle with --check."""
 
-Usage: python tools/vendor_framegen.py
-"""
+import argparse
 import hashlib
-import sys
 import urllib.request
 from pathlib import Path
 
-COMMIT = "4cc26b80ea096be0ab3efd940ae91243068d60ed"  # tag v1.5.3
-BASE = f"https://raw.githubusercontent.com/MONZikWasTaken/Framegen/{COMMIT}"
-DEST = Path(__file__).resolve().parent.parent / "extension" / "vendor" / "framegen"
-FILES = {
-    "rt.js": ("web/rt/rt.js", "3e70f2ebc2fb0378bc2d014737614d842dc6abdd368cd7ffbc620216aea8ebb6"),
-    "weights/rt_v7s.bin": ("extension/assets/rt_v7s.bin", "76428e1769f742a2aaad79996f2eb57cc29388a6dc21c242386ca9110c0bb397"),
-    "weights/rt_v7s.json": ("extension/assets/rt_v7s.json", "6fa80133638949109d11fec3efb0421fbbc556f9bcff2fe2239b410154d8e7e3"),
-    "LICENSE": ("LICENSE", "b40a2868b660d4e5f827d0d4255ad9093bd57b446dc3d03911d95866a404f415"),
-    "WEIGHTS_LICENSE.md": ("WEIGHTS_LICENSE.md", "8a639ace26979f31cccc684ae2d1db9efd99bf2e72361e7f933f19de34a4d7bd"),
-}
+DEST = Path(__file__).resolve().parents[1] / "extension" / "vendor" / "framegen"
 
 
 def main() -> None:
-    for local, (remote, expected) in FILES.items():
-        with urllib.request.urlopen(f"{BASE}/{remote}", timeout=60) as response:
-            data = response.read()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="verify local files offline")
+    args = parser.parse_args()
+    version = (DEST / "VERSION").read_text(encoding="utf-8")
+    tag = version.split()[1]
+    base = f"https://raw.githubusercontent.com/MONZikWasTaken/Framegen/{tag}"
+    records = version.split("Upstream path\n", 1)[1].strip().splitlines()
+    for record in records:
+        expected, remote = record.split()
+        target = DEST / remote.removeprefix("extension/")
+        if args.check:
+            data = target.read_bytes()
+        else:
+            with urllib.request.urlopen(f"{base}/{remote}", timeout=60) as response:
+                data = response.read()
         actual = hashlib.sha256(data).hexdigest()
         if actual != expected:
-            sys.exit(f"hash mismatch for {remote}: {actual} (expected {expected})")
-        target = DEST / local
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-        print(f"ok {local} ({len(data)} bytes)")
+            raise SystemExit(f"hash mismatch for {remote}: {actual} (expected {expected})")
+        if not args.check:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        print(f"ok {target.name} ({len(data)} bytes)")
 
 
 if __name__ == "__main__":

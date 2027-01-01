@@ -1,19 +1,22 @@
-Framegen runtime + v7-small weights, vendored unchanged.
+Framegen v2.7.0 (82f5aeb), Monzik Allen
+https://github.com/MONZikWasTaken/Framegen/releases/tag/v2.7.0
+FlyHigh engine 0.25.0 and FlyHighFG2 / FlyHighFG2s by FlyHigh
+https://github.com/getflyhigh/flyhigh-engine
 
-Source:   https://github.com/MONZikWasTaken/Framegen
-Release:  v1.5.3 (latest release and main HEAD as of 2026-10-14)
-Commit:   4cc26b80ea096be0ab3efd940ae91243068d60ed
+Unmodified files from the release. Framegen integration code is MIT (LICENSE).
+FlyHigh engine code is Apache-2.0 (LICENSE-APACHE). The weights are distributed
+under CC BY-NC 4.0 (engine/WEIGHTS_LICENSE.md). No changes were made to the weights.
 
-File                  Upstream path                      SHA-256
-rt.js                 web/rt/rt.js                       3e70f2ebc2fb0378bc2d014737614d842dc6abdd368cd7ffbc620216aea8ebb6
-weights/rt_v7s.bin    extension/assets/rt_v7s.bin        76428e1769f742a2aaad79996f2eb57cc29388a6dc21c242386ca9110c0bb397
-weights/rt_v7s.json   extension/assets/rt_v7s.json       6fa80133638949109d11fec3efb0421fbbc556f9bcff2fe2239b410154d8e7e3
-LICENSE               LICENSE                            b40a2868b660d4e5f827d0d4255ad9093bd57b446dc3d03911d95866a404f415
-WEIGHTS_LICENSE.md    WEIGHTS_LICENSE.md                 8a639ace26979f31cccc684ae2d1db9efd99bf2e72361e7f933f19de34a4d7bd
-
-rt.js is identical to extension/rt/rt.js at the same commit (119 426 bytes).
-The weights were last changed in commit 559b147e4d7557d7ca02fd2903243610d9642f6e.
-Not taken from npm: framegen@latest there is 1.4.0 (older).
-
-Licenses: code is MIT (LICENSE). The weights are NON-COMMERCIAL, personal and
-research use only, redistributed unchanged with WEIGHTS_LICENSE.md.
+SHA-256                                                           Upstream path
+b40a2868b660d4e5f827d0d4255ad9093bd57b446dc3d03911d95866a404f415  LICENSE
+c20ae64ff0acca3de6095c809bb91776e87c05838aadf2f0df7ea5669e8f8e86  extension/engine/adapters.js
+6169e3eb2a8cf6695d3929d760b48737bc1df2f337f8136ffc66e6bfd742e676  extension/engine/flyhigh_web.js
+63e47de79c1c812743e33a8c815f23bb1117e6d5044a2100f0ed1acddaf1480f  extension/engine/flyhigh_web_bg.wasm
+c17d9baecfeec664607677cea5f69ff2d6400d68d8af4bb8fa0137853dc14e67  extension/engine/flyhighfg2.bin
+aea723f2587ee531f4bc643fea47b7b96ea0815d8739ed74da6b1c612efb0ea6  extension/engine/flyhighfg2.json
+a1dce13a0baefa372647a6516cf0af334788127f6053d99908687129051de549  extension/engine/flyhighfg2s.bin
+643f25332e433a6c9a47eeca7fb04c9880c2c755a7a787fdaa89fc4443c0537e  extension/engine/flyhighfg2s.json
+21773ee4dd02f81d8d1edae806e7032462ef53f4a842b95170ffcbb1ed7eca71  extension/engine/graph2.json
+3e6e878b427d76c5632d9cf22013254c1091721ca2d3f484780514b900f80ff6  extension/engine/graph2s.json
+1c1f89a1115adca0504c8e712c41ac3d748d184ac57be70112ad21bcfeacf18e  extension/engine/WEIGHTS_LICENSE.md
+2424e38f33aa4cc337a9eec175c2f6428d1b7ce6ed7878b0e8f4b66ad5ac0edc  extension/src/engine.js

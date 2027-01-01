@@ -244,11 +244,12 @@
         this.interp = null;
       }
       if (this.interp) {
-        this.interp.setSkipDuplicates(this.settings.skipDuplicates);
+        this.interp.configure(this.settings);
         return;
       }
       this.interp = new InterpolationController(gpu, this.video, {
         skipDuplicates: this.settings.skipDuplicates,
+        animationMode: this.settings.animationMode,
         onStateChange: () => this.announce(),
       });
     }

@@ -13,9 +13,9 @@
     /**
      * @param {{device: GPUDevice, name: string, hasTimestamps: boolean}} gpu
      * @param {HTMLVideoElement} video
-     * @param {{skipDuplicates: boolean, onStateChange: () => void}} options
+     * @param {{skipDuplicates: boolean, animationMode: boolean, onStateChange: () => void}} options
      */
-    constructor(gpu, video, { skipDuplicates, onStateChange }) {
+    constructor(gpu, video, { skipDuplicates, animationMode, onStateChange }) {
       this.video = video;
       this.onStateChange = onStateChange;
       /** @type {InterpState} */
@@ -25,6 +25,7 @@
       this.lastDupAt = -Infinity;
       // Announced once the frame rate is known and ×2 output actually starts.
       this.announcedInterp = false;
+      this.gpu = gpu;
       this.guard = new BudgetGuard(gpu);
       this.interpolator = new Interpolator(gpu, {
         isIdle: () => video.paused,
@@ -33,7 +34,7 @@
       /** Frame objects are recycled: one per queued source frame, not per arrival. */
       this.spareFrames = [];
       this.scheduler = new FrameScheduler({ release: (frame) => this.releaseFrame(frame) });
-      this.scheduler.skipDuplicates = skipDuplicates;
+      this.configure({ skipDuplicates, animationMode });
       this.onClass = this.onClass.bind(this);
       this.onMidError = (error) => { if (error) this.failRuntime(new Error(`ошибка видеокарты: ${error.message}`)); };
     }
@@ -44,8 +45,10 @@
     }
 
     /** Live switch; takes effect from the next output slot. */
-    setSkipDuplicates(enabled) {
-      this.scheduler.skipDuplicates = enabled;
+    configure({ skipDuplicates, animationMode }) {
+      this.scheduler.skipDuplicates = skipDuplicates;
+      this.scheduler.animationMode = animationMode;
+      if (!skipDuplicates) this.lastDupAt = -Infinity;
     }
 
     /** Drops queued frames, e.g. after seek, pause, rate change or a hidden overlay. */
@@ -68,8 +71,8 @@
         return false;
       }
       const { videoWidth: w, videoHeight: h } = video;
-      if (w !== interpolator.srcW || h !== interpolator.srcH) this.scheduler.reset(true);
-      interpolator.setSourceSize(w, h);
+      if (!w || !h) return false;
+      if (w !== interpolator.srcW || h !== interpolator.srcH) this.restart(w, h, false);
       if (interpolator.error) {
         this.failRuntime(interpolator.error);
         return false;
@@ -77,20 +80,30 @@
       if (!interpolator.ready) return false;
       this.setState('active', '');
 
+      try {
+        return this.queueFrame(now, meta);
+      } catch (err) {
+        this.failRuntime(err);
+        return false;
+      }
+    }
+
+    queueFrame(now, meta) {
+      const { video, interpolator, scheduler } = this;
       const frame = this.spareFrames.pop() ?? { slot: null, media: 0, arrival: 0, presented: 0, cls: null, first: false, seq: 0 };
       frame.seq = ++this.seq;
       frame.cls = null;
-      frame.slot = interpolator.pushFrame(video, frame, frame.seq, this.onClass);
+      frame.media = meta.mediaTime;
+      frame.slot = interpolator.pushFrame(video, frame, frame.seq, this.onClass, scheduler.skipDuplicates);
       if (!frame.slot) {
         // Pool exhausted (should not happen with the scheduler's limits): start over.
         this.reset();
-        frame.slot = interpolator.pushFrame(video, frame, frame.seq, this.onClass);
+        frame.slot = interpolator.pushFrame(video, frame, frame.seq, this.onClass, scheduler.skipDuplicates);
         if (!frame.slot) {
           this.spareFrames.push(frame);
           return false;
         }
       }
-      frame.media = meta.mediaTime;
       frame.arrival = now;
       frame.presented = meta.presentedFrames;
       this.scheduler.pushFrame(frame, video.playbackRate);
@@ -105,8 +118,8 @@
 
     onClass(frame, seq, cls) {
       // The frame object may already be recycled for a newer frame.
-      if (frame.seq !== seq || frame.slot === null) return;
-      this.scheduler.classify(frame, cls);
+      if (frame.seq !== seq || frame.slot === null || frame.first) return;
+      frame.cls = cls;
       if (cls === 'dup' && this.scheduler.skipDuplicates) this.lastDupAt = performance.now();
     }
 
@@ -152,7 +165,7 @@
 
     /** The interpolation runtime failed: keep upscaling, report and stop ×2. */
     failRuntime(err) {
-      if (this.state === 'error') return;
+      if (this.interpolator.destroyed) return;
       console.error('[FSRCNNX]', err);
       this.setState('error', `удвоение кадров не работает: ${errorMessage(err)}`);
       this.release();
@@ -167,17 +180,32 @@
     }
 
     /**
-     * Checks the GPU budget after a presentation; turns ×2 off for the session
-     * when it stays exceeded.
+     * Try the lighter model before giving up. The warm-up doesn't include
+     * the two upscales per interval or concurrent work in the player.
      * @param {{ms: number, samples: number}} upscale - renderer timing
      * @returns {boolean} true if ×2 was just disabled
      */
     checkBudget(now, upscale) {
       if (!this.active || !this.scheduler.canInterpolate) return false;
       if (!this.guard.overBudget(now, this.scheduler.periodMs, upscale, this.scheduler.lateSlots)) return false;
+      if (this.interpolator.model === 'fg2') {
+        this.restart(this.interpolator.srcW, this.interpolator.srcH, true);
+        return false;
+      }
       this.setState('blocked', 'видеокарта не успевает удваивать кадры при таком разрешении, ×2 выключено');
       this.release();
       return true;
+    }
+
+    restart(width, height, light) {
+      this.scheduler.reset(true);
+      this.lastDupAt = -Infinity;
+      if (this.interpolator.srcW) {
+        this.guard.destroy();
+        this.guard = new BudgetGuard(this.gpu);
+      }
+      this.setState('loading', light ? '×2 переключается на FG2s…' : '');
+      this.interpolator.setSourceSize(width, height, light);
     }
 
     setState(state, note) {
@@ -198,10 +226,11 @@
       const { scheduler } = this;
       const sourceFps = scheduler.sourceFps;
       let note = this.note;
-      if (this.state === 'loading') note = '×2 запускается…';
+      if (this.state === 'loading') note ||= '×2 запускается…';
       else if (this.active && sourceFps > 0 && !scheduler.canInterpolate) note = '×2 не нужно: частота кадров видео уже высокая для этого монитора';
       return {
         state: this.state,
+        model: this.interpolator.model,
         note,
         interpolating: this.active && scheduler.canInterpolate,
         sourceFps: Math.round(sourceFps * 100) / 100,

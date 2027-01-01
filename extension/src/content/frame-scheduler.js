@@ -32,6 +32,12 @@
   const MIN_DECISION_WAIT_MS = 4;
   // Upper bound of queued frames; must stay below the interpolator's texture pool.
   const MAX_FRAMES = 5;
+  // Framegen treats repeated drawings as animation only on stable ≤30 fps
+  // sources. A single dropped frame must not change the mode.
+  const SLOW_INTERVAL_MS = 32;
+  const MAX_INTERVAL_MS = 200;
+  const RATE_CONFIRMATIONS = 8;
+  const isHeld = frame => frame.cls === 'hold' || frame.cls === 'dup';
 
   const WAIT = 0;
   const SKIP = 1;
@@ -80,7 +86,7 @@
    * @property {number} media - mediaTime in seconds
    * @property {number} arrival - rVFC callback time (same clock as rAF)
    * @property {number} presented - metadata.presentedFrames
-   * @property {'dup' | 'motion' | 'cut' | null} cls - null until classified
+   * @property {'dup' | 'hold' | 'motion' | 'cut' | null} cls - null until classified
    * @property {boolean} first - first frame after a reset (always a keyframe)
    */
 
@@ -95,6 +101,9 @@
       this.rate = 1;
       /** Hold the picture on duplicated frames instead of re-processing them. */
       this.skipDuplicates = false;
+      this.animationMode = false;
+      this.slowSource = false;
+      this.rateRun = 0;
       this.lastTick = 0;
       this.nextX = 0;
       this.immediate = null;
@@ -148,11 +157,20 @@
      *   (new source, not just a seek or pause)
      */
     reset(forgetPeriod = false) {
+      this.clearQueue();
+      this.rateRun = 0;
+      if (forgetPeriod) {
+        this.periods.clear();
+        this.slowSource = false;
+      }
+    }
+
+    clearQueue() {
       for (const frame of this.frames) this.release(frame);
       this.frames.length = 0;
       this.immediate = null;
+      this.action.a = this.action.b = null;
       this.lastShownPresented = -1;
-      if (forgetPeriod) this.periods.clear();
     }
 
     /** Records an animation-frame time for the refresh-rate estimate. */
@@ -174,18 +192,24 @@
       if (continuous) {
         const delta = frame.media - last.media;
         const period = this.periodS;
-        // A rebuffering stall keeps media deltas and presentedFrames regular
-        // but leaves a wall-clock gap; slots scheduled through it are stale.
-        continuous = delta > 0
-          && frame.presented - last.presented === 1
-          && (period === 0 || (delta <= MAX_GAP_PERIODS * period
-            && frame.arrival - last.arrival <= MAX_GAP_PERIODS * this.periodMs));
-        if (continuous) this.periods.push(delta);
+        const valid = delta > 0 && frame.presented - last.presented === 1;
+        // A 60 → 24 fps change looks like a gap against the old period.
+        // Don't blend across it, but let consecutive arrivals update the median.
+        if (valid) this.periods.push(delta);
+        if (valid && delta * 1000 < MAX_INTERVAL_MS) {
+          this.noteInterval(delta * 1000);
+        } else {
+          this.rateRun = 0;
+        }
+        // A rebuffering stall can leave media timestamps regular while
+        // the wall-clock gap makes queued frames stale.
+        continuous = valid && (period === 0 || (delta <= MAX_GAP_PERIODS * period
+          && frame.arrival - last.arrival <= MAX_GAP_PERIODS * period * 1000 / this.rate));
       }
       this.rate = playbackRate;
       if (!continuous || !this.canInterpolate) {
         // Shown as soon as possible, without a mid; nothing older is needed.
-        this.reset();
+        this.clearQueue();
         this.immediate = frame;
       }
       frame.first = !continuous;
@@ -193,13 +217,13 @@
       this.prune();
     }
 
-    /**
-     * Stores a frame's difference class (from the GPU statistic).
-     * @param {SourceFrame} frame
-     * @param {'dup' | 'motion' | 'cut'} cls
-     */
-    classify(frame, cls) {
-      frame.cls = cls;
+    noteInterval(ms) {
+      const slow = ms >= SLOW_INTERVAL_MS;
+      this.rateRun = slow === this.slowSource ? 0 : this.rateRun + 1;
+      if (this.rateRun >= RATE_CONFIRMATIONS) {
+        this.slowSource = slow;
+        this.rateRun = 0;
+      }
     }
 
     /**
@@ -259,7 +283,11 @@
       if (Math.abs(x - a.media) < tolerance) {
         // A duplicate of the picture already on screen needs no new upscale.
         const previousShown = !this.lastShownMid && this.lastShownPresented === a.presented - 1;
-        if (this.skipDuplicates && a.cls === 'dup' && previousShown) return SKIP;
+        if (this.skipDuplicates && a.cls === 'dup' && previousShown) {
+          // Advance through the whole run, even though no texture was redrawn.
+          this.lastShownPresented = a.presented;
+          return SKIP;
+        }
         return this.present('real', a, null, 0);
       }
       const b = this.frames[aIndex + 1];
@@ -271,6 +299,9 @@
       }
       // A hard cut gets no blended in-between; a duplicate pair would blend to itself.
       if (b.cls === 'cut' || (this.skipDuplicates && b.cls === 'dup')) return SKIP;
+      // Preserve a held drawing *and* the change to the next drawing. The
+      // duplicate switch alone still allows interpolation into that change.
+      if (this.animationMode && this.slowSource && (isHeld(a) || isHeld(b))) return SKIP;
       // Slot drifted next to the following frame: show that frame (re-anchors the phase).
       if (b.media - x < tolerance) return this.present('real', b, null, 0);
       return this.present('mid', a, b, (x - a.media) / (b.media - a.media));

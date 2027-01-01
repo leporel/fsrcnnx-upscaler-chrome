@@ -1,7 +1,5 @@
-// GPU frame-difference statistic between consecutive source frames, used to
-// skip duplicated frames (anime drawn "on twos") and to avoid blending across
-// hard scene cuts. One compute dispatch on a 1/8-resolution grid writes three
-// counters; they are read back asynchronously so the frame loop never blocks.
+// FlyHigh detects held drawings on a sparse grid. Skipping a real frame
+// needs a stricter check so a small change (a blink, for example) survives.
 (() => {
   const FSRX = (globalThis.FSRX ??= {});
   const { createComputePipeline } = FSRX.gpu;
@@ -9,13 +7,10 @@
   // Each grid point covers an 8x8 block, read completely with 16 bilinear
   // taps, each averaging one 2x2 texel quad (the averaging damps codec noise).
   const BLOCK = 8;
-  const RESULT_BYTES = 12;
+  const RESULT_BYTES = 8;
   // Fixed-point scale for summing per-point differences with u32 atomics.
   // 4K gives ~130k points: 130k * 1024 stays far below 2^32.
   const SUM_SCALE = 1024;
-  // A block counts as broadly changed when its mean luma difference exceeds
-  // this (8/255); used for cut detection.
-  const MEAN_CHANGE = 8 / 255;
   // A block counts as touched when any single quad changed by more than this
   // (16/255). Codec noise on a re-encoded duplicate stays below it after 2x2
   // averaging, while line art moving even a few pixels (a mouth flap, a blink)
@@ -27,11 +22,6 @@
   // a duplicate drops a real drawing from the output, while the opposite only
   // costs a redundant in-between.
   const DUP_MEAN = 1 / 255;
-  // Cut: nearly every block changed by a lot. Fast pans also change most
-  // blocks, so both limits are high: a missed cut costs one ghosted mid, a
-  // false cut on a pan costs one dropped mid (a visible hitch), which is worse.
-  const CUT_MEAN = 0.15;
-  const CUT_CHANGED = 0.75;
   // Readbacks in flight; with all of them busy a frame is left unclassified
   // and the scheduler treats it as motion.
   const STAGING_BUFFERS = 3;
@@ -42,11 +32,9 @@
 @group(0) @binding(0) var prevTex: texture_2d<f32>;
 @group(0) @binding(1) var curTex: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
-@group(0) @binding(3) var<storage, read_write> result: array<atomic<u32>, 3>;
+@group(0) @binding(3) var<storage, read_write> result: array<atomic<u32>, 2>;
 var<workgroup> wgSum: atomic<u32>;
-var<workgroup> wgChanged: atomic<u32>;
 var<workgroup> wgTouched: atomic<u32>;
-const LUMA = vec3f(0.2126, 0.7152, 0.0722);
 
 @compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
 fn main(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) li: u32) {
@@ -63,36 +51,22 @@ fn main(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_ind
         let uv = (base + vec2f(f32(tx) * 2.0 + 1.0, f32(ty) * 2.0 + 1.0)) / size;
         let a = textureSampleLevel(prevTex, samp, uv, 0.0).rgb;
         let b = textureSampleLevel(curTex, samp, uv, 0.0).rgb;
-        let d = abs(dot(a - b, LUMA));
-        sum += d;
+        let delta = abs(a - b);
+        let d = max(delta.r, max(delta.g, delta.b));
+        sum += abs(dot(a - b, vec3f(0.2126, 0.7152, 0.0722)));
         peak = max(peak, d);
       }
     }
     let mean = sum / 16.0;
     atomicAdd(&wgSum, u32(round(mean * ${SUM_SCALE}.0)));
-    if (mean > ${MEAN_CHANGE}) { atomicAdd(&wgChanged, 1u); }
     if (peak > ${PEAK_CHANGE}) { atomicAdd(&wgTouched, 1u); }
   }
   workgroupBarrier();
   if (li == 0u) {
     atomicAdd(&result[0], atomicLoad(&wgSum));
-    atomicAdd(&result[1], atomicLoad(&wgChanged));
-    atomicAdd(&result[2], atomicLoad(&wgTouched));
+    atomicAdd(&result[1], atomicLoad(&wgTouched));
   }
 }`;
-
-  /**
-   * Classifies a frame from its difference statistic.
-   * @param {number} mean - mean luma difference
-   * @param {number} changed - fraction of broadly changed blocks
-   * @param {number} touched - number of blocks with any visible change
-   * @returns {'dup' | 'motion' | 'cut'}
-   */
-  function classify(mean, changed, touched) {
-    if (mean < DUP_MEAN && touched === 0) return 'dup';
-    if (mean > CUT_MEAN && changed > CUT_CHANGED) return 'cut';
-    return 'motion';
-  }
 
   class FrameDiff {
     /** @param {GPUDevice} device */
@@ -117,23 +91,10 @@ fn main(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_ind
       this.pipeline = await createComputePipeline(this.device, { label: 'frame-diff', code: SHADER });
     }
 
-    get ready() {
-      return this.pipeline !== null;
-    }
-
-    /**
-     * Compares two equally sized frames and reports the class asynchronously.
-     * @param {{texture: GPUTexture, id: number}} prev
-     * @param {{texture: GPUTexture, id: number}} cur
-     * @param {object} target - handed back to onClass with `seq`, so callers
-     *   can use one pre-bound handler instead of a closure per frame
-     * @param {number} seq
-     * @param {(target: object, seq: number, cls: 'dup' | 'motion' | 'cut') => void} onClass -
-     *   not called when the result is unavailable (busy readbacks, device loss)
-     */
-    compare(prev, cur, target, seq, onClass) {
+    /** Resolves false if no readback is available, preserving the real frame. */
+    async identical(prev, cur) {
       const slot = this.staging.find((s) => !s.busy);
-      if (!slot || !this.pipeline) return;
+      if (!slot) return false;
       slot.busy = true;
       const { width, height } = cur.texture;
       const gridW = Math.ceil(width / BLOCK);
@@ -148,15 +109,17 @@ fn main(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_ind
       encoder.copyBufferToBuffer(this.result, 0, slot.buffer, 0, RESULT_BYTES);
       this.device.queue.submit([encoder.finish()]);
       const points = gridW * gridH;
-      slot.buffer.mapAsync(GPUMapMode.READ).then(() => {
-        const [sum, changed, touched] = new Uint32Array(slot.buffer.getMappedRange());
+      try {
+        await slot.buffer.mapAsync(GPUMapMode.READ);
+        const [sum, touched] = new Uint32Array(slot.buffer.getMappedRange());
         slot.buffer.unmap();
+        return touched === 0 && sum / SUM_SCALE / points < DUP_MEAN;
+      } catch (err) {
+        if (!this.destroyed) throw err;
+        return false;
+      } finally {
         slot.busy = false;
-        if (!this.destroyed) onClass(target, seq, classify(sum / SUM_SCALE / points, changed / points, touched));
-      }, () => {
-        // Rejected on device loss or destroy; the session handles those itself.
-        slot.busy = false;
-      });
+      }
     }
 
     /** Bind groups per (prev, cur) texture pair; frames rotate through a small pool. */

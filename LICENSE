@@ -31,7 +31,9 @@ keep their own licenses:
 - extension/shaders/FSRCNNX_x2_16-0-4-1_anime_enhance.glsl (release 1.1_distort
   of github.com/HelpSeeker/FSRCNN-TensorFlow, unchanged): MIT, see
   extension/shaders/LICENSE.anime_enhance.
-- extension/vendor/framegen/rt.js (Framegen): MIT, see
-  extension/vendor/framegen/LICENSE.
-- extension/vendor/framegen/weights/* (Framegen model weights): non-commercial
-  personal and research use only, see extension/vendor/framegen/WEIGHTS_LICENSE.md.
+- Framegen integration (Monzik Allen): MIT, see extension/vendor/framegen/LICENSE.
+- FlyHigh engine and browser adapters: Apache-2.0, see
+  extension/vendor/framegen/LICENSE-APACHE.
+- FlyHighFG2 and FlyHighFG2s weights: CC BY-NC 4.0, see
+  extension/vendor/framegen/engine/WEIGHTS_LICENSE.md and
+  extension/vendor/framegen/VERSION for attribution.

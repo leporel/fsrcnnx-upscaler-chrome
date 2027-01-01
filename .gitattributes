@@ -1,0 +1,2 @@
+# Keep the release bytes reproducible for tools/vendor_framegen.py --check.
+extension/vendor/framegen/** -text

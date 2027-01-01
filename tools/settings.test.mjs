@@ -4,6 +4,35 @@ import '../extension/src/shared/settings.js';
 
 const { PRESETS, CUSTOM_PRESET, applyPreset, sanitizeSettings } = FSRX;
 
+test('frame options follow presets independently of upscaling and ×2', () => {
+  for (const id of Object.keys(PRESETS)) {
+    const current = sanitizeSettings({ upscale: false, frameGen: true, skipDuplicates: true });
+    const preset = applyPreset(current, id);
+    assert.equal(preset.preset, id);
+    assert.equal(preset.frameGen, true);
+    assert.equal(preset.upscale, false);
+    assert.equal(preset.animationMode, id === 'anime');
+    assert.equal(preset.skipDuplicates, false);
+    for (const key of ['animationMode', 'skipDuplicates']) {
+      assert.equal(sanitizeSettings({ ...preset, [key]: !preset[key] }).preset, CUSTOM_PRESET);
+    }
+  }
+});
+
+test('legacy Anime settings migrate across all scopes, preserving explicit overrides', () => {
+  const { animationMode, skipDuplicates, ...legacy } = PRESETS.anime;
+  assert.equal(sanitizeSettings(legacy).preset, 'anime');
+  const site = FSRX.resolveConfig({ sites: { example: { settings: { ...legacy, skipDuplicates: true } } } }, 'example');
+  assert.equal(site.settings.animationMode, true);
+  assert.equal(site.settings.skipDuplicates, true);
+  const [saved] = FSRX.sanitizeSavedPresets([{ name: 'Old', values: legacy }]);
+  assert.equal(saved.values.animationMode, true);
+  assert.equal(saved.values.skipDuplicates, false);
+  assert.equal(sanitizeSettings({ ...legacy, animationMode: false }).animationMode, false);
+  assert.equal(sanitizeSettings({ ...legacy, animationMode: 'true' }).animationMode, false);
+  assert.equal(sanitizeSettings({ preset: 'anime' }).animationMode, false);
+});
+
 test('both grain controls default to zero and reset with every preset', () => {
   for (const [id, preset] of Object.entries(PRESETS)) {
     const { grainRecovery, filmGrain, ...legacy } = preset;

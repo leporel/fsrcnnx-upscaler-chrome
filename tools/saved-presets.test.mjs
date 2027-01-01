@@ -6,17 +6,20 @@ const { applyPresetValues, matchesPreset, sanitizeSavedPresets, sanitizeSettings
 const image = {
   model: 'websr/cnn-s', scaler: 'bilinear', antiring: 0.1, sharpness: 0.45,
   grainRecovery: 0.35, filmGrain: 0.25,
+  skipDuplicates: true, animationMode: true,
 };
 
-test('named presets save only the six image controls and respect current switches', () => {
+test('named presets include both frame options and respect independent feature switches', () => {
   const [saved] = sanitizeSavedPresets([{ name: '  Кино  ', values: sanitizeSettings(image) }]);
   assert.deepEqual(saved, { name: 'Кино', values: image });
-  const switches = { compare: true, showHud: true, upscale: false, frameGen: true, skipDuplicates: true };
+  const switches = { compare: true, showHud: true, upscale: false, frameGen: true };
   const current = sanitizeSettings(switches);
   const applied = applyPresetValues(current, saved.values);
   assert.deepEqual(applied, { ...image, ...switches, preset: FSRX.CUSTOM_PRESET });
   assert.ok(matchesPreset(applied, saved.values));
   assert.ok(!matchesPreset({ ...applied, sharpness: 0 }, saved.values));
+  assert.ok(!matchesPreset({ ...applied, skipDuplicates: false }, saved.values));
+  assert.ok(!matchesPreset({ ...applied, animationMode: false }, saved.values));
   assert.equal(current.preset, 'default');
 });
 

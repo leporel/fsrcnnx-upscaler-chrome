@@ -1,13 +1,20 @@
 {
   "manifest_version": 3,
   "name": "FSRCNNX (dev) — улучшение видео",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Увеличение видео нейросетью FSRCNNX и удвоение кадров ×2 в реальном времени для любого HTML5-видео. Работает через WebGPU.",
   "homepage_url": "https://github.com/leporel/fsrcnnx-upscaler-chrome",
   "minimum_chrome_version": "130",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
   "web_accessible_resources": [
     {
-      "resources": ["vendor/framegen/rt.js", "vendor/framegen/weights/*"],
+      "resources": [
+        "vendor/framegen/src/engine.js", "vendor/framegen/engine/*.js",
+        "vendor/framegen/engine/flyhigh_web_bg.wasm",
+        "vendor/framegen/engine/*.bin", "vendor/framegen/engine/*.json"
+      ],
       "matches": ["<all_urls>"],
       "use_dynamic_url": true
     }

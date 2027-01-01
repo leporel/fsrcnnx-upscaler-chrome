@@ -22,10 +22,6 @@
   const LUMA_FORMAT = 'r16float';
   const FEATURE_FORMAT = 'rgba16float';
   const SOURCE_FORMAT = 'rgba8unorm';
-  // Source textures seen by the convert pass: the interpolator's frame pool
-  // (7), its output texture and the video upload texture, plus slack. Past
-  // this many the bind group cache is rebuilt from scratch.
-  const MAX_CACHED_SOURCES = 10;
   // Bind groups kept per pass. Real and interpolated frames alternate between
   // two YCbCr targets, so every pass sees two input sets in steady state.
   const BIND_GROUP_VARIANTS = 2;
@@ -163,7 +159,8 @@
       this.unwatch = null;
       this.destroyed = false;
       this.uploadTexture = null;
-      this.sourceView = new Map();
+      // Bind groups must not keep FlyHigh textures alive after a model switch.
+      this.sourceView = new WeakMap();
     }
 
     /** Acquires the shared device and compiles the built-in passes. */
@@ -487,7 +484,6 @@
       const { pipeline, layout } = this.builtins.convert;
       let group = this.sourceView.get(source);
       if (!group) {
-        if (this.sourceView.size >= MAX_CACHED_SOURCES) this.sourceView.clear();
         group = this.device.createBindGroup({
           layout,
           entries: [...this.fixedEntries(null), { binding: 1, resource: source.createView() }],
@@ -622,7 +618,7 @@
           .catch(() => { /* compile failure was already reported by the session */ });
       }
       this.models.clear();
-      this.sourceView.clear();
+      this.sourceView = null;
       this.yuvReal?.destroy();
       this.yuvMid?.destroy();
       this.uploadTexture?.destroy();
@@ -648,5 +644,4 @@
   }
 
   FSRX.Renderer = Renderer;
-  FSRX.createSourceTexture = createSourceTexture;
 })();

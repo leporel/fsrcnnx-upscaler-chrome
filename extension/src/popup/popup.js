@@ -41,7 +41,7 @@
     upscale: $('upscale'),
     frameGen: $('frameGen'),
     skipDuplicates: $('skipDuplicates'),
-    skipDuplicatesRow: $('skipDuplicatesRow'),
+    animationMode: $('animationMode'),
     model: $('model'),
     sliders: ['sharpness', 'antiring', 'grainRecovery', 'filmGrain'].map(field => ({
       field, input: $(field), output: $(field + 'Value'),
@@ -173,7 +173,7 @@
   }
 
   function renderPresets(settings) {
-    // An explicit choice wins when several presets have identical image controls.
+    // An explicit choice wins when several presets have identical controls.
     const previous = state.savedPresets.find(({ name }) => name === state.lastPresetName);
     const custom = settings.preset === CUSTOM_PRESET;
     let selected = previous && matchesPreset(settings, previous.values) ? previous : null;
@@ -255,8 +255,7 @@
     setParked(ui.needsUpscale, !settings.upscale);
     ui.frameGen.checked = settings.frameGen;
     ui.skipDuplicates.checked = settings.skipDuplicates;
-    // Duplicates are detected on the interpolation path only.
-    ui.skipDuplicatesRow.hidden = !settings.frameGen;
+    ui.animationMode.checked = settings.animationMode;
     ui.model.value = settings.model;
     ui.scaler.value = settings.scaler;
     for (const slider of ui.sliders) renderSlider(slider, settings[slider.field]);
@@ -502,16 +501,10 @@
       if (saved) return saveSettings(applyPresetValues(currentSettings(), saved.values));
     }));
 
-    ui.compare.addEventListener('change', guarded(() =>
-      saveSettings({ ...currentSettings(), compare: ui.compare.checked })));
-    ui.upscale.addEventListener('change', guarded(() =>
-      saveSettings({ ...currentSettings(), upscale: ui.upscale.checked })));
-    ui.showHud.addEventListener('change', guarded(() =>
-      saveSettings({ ...currentSettings(), showHud: ui.showHud.checked })));
-    ui.frameGen.addEventListener('change', guarded(() =>
-      saveSettings({ ...currentSettings(), frameGen: ui.frameGen.checked })));
-    ui.skipDuplicates.addEventListener('change', guarded(() =>
-      saveSettings({ ...currentSettings(), skipDuplicates: ui.skipDuplicates.checked })));
+    for (const field of ['compare', 'upscale', 'showHud', 'frameGen', 'skipDuplicates', 'animationMode']) {
+      ui[field].addEventListener('change', guarded(() =>
+        saveSettings({ ...currentSettings(), [field]: ui[field].checked })));
+    }
 
     ui.model.addEventListener('change', guarded(() =>
       saveSettings({ ...currentSettings(), model: ui.model.value })));

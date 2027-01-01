@@ -34,7 +34,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 
 .popup { display: flex; flex-direction: column; gap: 12px; padding: 16px; }
 
-/* Upscaling off: its preset and tuning controls have no effect. */
+/* Presets and final scaling remain available with upscaling off. */
 .popup.upscale-off .needs-upscale { opacity: .4; pointer-events: none; filter: saturate(.4); }
 
 /* Global off: everything below the header is visually parked. */
@@ -98,7 +98,6 @@ h1 { font-size: 15px; font-weight: 700; letter-spacing: .02em; }
 .toggles { padding: 2px 14px; }
 .toggles .row { padding: 10px 0; }
 .toggles .row + .row { border-top: 1px solid var(--border); }
-.toggles .row[hidden] { display: none; }
 
 /* Switch */
 .switch { position: relative; display: inline-flex; flex: none; cursor: pointer; }
@@ -164,6 +163,11 @@ h2 { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacin
 .advanced summary svg { color: var(--muted); transition: transform .15s ease; }
 .advanced[open] summary svg { transform: rotate(180deg); }
 .advanced[open] { padding-bottom: 12px; }
+.advanced h2 { padding: 12px 0 2px; border-top: 1px solid var(--border); color: var(--accent); }
+.advanced .field + h2 { margin-top: 16px; }
+.advanced h2 + .field { border-top: 0; }
+.advanced .row { padding-top: 10px; }
+.advanced .row + .row { border-top: 1px solid var(--border); margin-top: 10px; }
 .field { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--border); margin-top: 2px; }
 .field + .field { margin-top: 10px; }
 .field label { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }

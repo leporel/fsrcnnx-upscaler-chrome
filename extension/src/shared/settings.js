@@ -33,13 +33,14 @@
   /**
    * Frame generation status shared by the HUD and the popup, e.g.
    * "×2 24 → 48 fps", or the state note; '' when there is nothing to say.
-   * @param {{interpolating: boolean, sourceFps: number, dedup: boolean, note: string} | null} status
+   * @param {{interpolating: boolean, sourceFps: number, model: string|null, dedup: boolean, note: string} | null} status
    */
   FSRX.formatFrameGen = (status) => {
     if (!status) return '';
     if (status.interpolating && status.sourceFps > 0) {
       const fps = `${formatFps(status.sourceFps)} → ${formatFps(status.sourceFps * 2)} fps`;
-      return `×2 ${fps}${status.dedup ? ' · повторы пропускаются' : ''}`;
+      const model = status.model === 'fg2s' ? ' · FG2s' : status.model === 'fg2' ? ' · FG2' : '';
+      return `×2 ${fps}${model}${status.dedup ? ' · повторы пропускаются' : ''}`;
     }
     return status.note;
   };
@@ -118,6 +119,8 @@
       label: 'Обычный',
       hint: 'Быстрый вариант для любого видео',
       model: 'fsrcnnx-8',
+      skipDuplicates: false,
+      animationMode: false,
       sharpness: 0,
       antiring: 0.5,
       grainRecovery: 0,
@@ -128,6 +131,8 @@
       label: 'Аниме',
       hint: 'Модель для рисованной графики, чёткие контуры',
       model: 'fsrcnnx-16-anime',
+      skipDuplicates: false,
+      animationMode: true,
       sharpness: 0,
       // The "enhance" model draws dark outlines around line art; strong
       // anti-ringing tames them, short of full clamping, which also flattens
@@ -141,6 +146,8 @@
       label: 'Фильмы',
       hint: 'Тяжелее, естественная картинка, сохраняет зерно',
       model: 'fsrcnnx-16',
+      skipDuplicates: false,
+      animationMode: false,
       sharpness: 0,
       antiring: 0.3,
       grainRecovery: 0,
@@ -150,7 +157,9 @@
   });
 
   FSRX.CUSTOM_PRESET = 'custom';
-  const PRESET_FIELDS = ['model', 'sharpness', 'antiring', 'grainRecovery', 'filmGrain', 'scaler'];
+  const IMAGE_FIELDS = ['model', 'sharpness', 'antiring', 'grainRecovery', 'filmGrain', 'scaler'];
+  const PRESET_FIELDS = [...IMAGE_FIELDS, 'skipDuplicates', 'animationMode'];
+  const presetValues = (settings) => Object.fromEntries(PRESET_FIELDS.map((field) => [field, settings[field]]));
 
   /** Format normalized tuning values consistently in the popup and preview. */
   FSRX.formatTuning = (field, value) => field === 'grainRecovery' || field === 'filmGrain'
@@ -159,23 +168,13 @@
 
   FSRX.DEFAULT_SETTINGS = Object.freeze({
     preset: 'default',
-    model: FSRX.PRESETS.default.model,
-    sharpness: FSRX.PRESETS.default.sharpness,
-    antiring: FSRX.PRESETS.default.antiring,
-    grainRecovery: FSRX.PRESETS.default.grainRecovery,
-    filmGrain: FSRX.PRESETS.default.filmGrain,
-    scaler: FSRX.PRESETS.default.scaler,
+    ...presetValues(FSRX.PRESETS.default),
     compare: false,
     // Keeps the HUD on screen permanently.
     showHud: false,
     // Upscaling is independent of frame generation, so either can run alone.
     upscale: true,
-    // Not preset fields: presets never toggle them, and toggling them never
-    // turns the preset into "Custom".
     frameGen: false,
-    // Repeated frames are neither re-upscaled nor interpolated; off sends
-    // every frame through the full pipeline.
-    skipDuplicates: false,
   });
 
   // Slider granularity (0.05); dividing by an integer keeps values exact
@@ -190,9 +189,7 @@
     return Math.round(Math.min(1, Math.max(0, num)) * SLIDER_STEPS_PER_UNIT) / SLIDER_STEPS_PER_UNIT;
   }
 
-  const presetValues = (settings) => Object.fromEntries(PRESET_FIELDS.map((field) => [field, settings[field]]));
-
-  /** Checks whether the image controls match a preset, ignoring independent switches. */
+  /** Checks all preset controls, ignoring the independent feature switches. */
   FSRX.matchesPreset = (settings, preset) => PRESET_FIELDS.every((field) => preset[field] === settings[field]);
 
   /** Returns the preset id whose values match the settings, or 'custom'. */
@@ -217,12 +214,18 @@
       upscale: src.upscale !== false,
       frameGen: src.frameGen === true,
       skipDuplicates: src.skipDuplicates === true,
+      animationMode: src.animationMode === true,
     };
+    // Older global, site and named snapshots have no animation flag. Match
+    // the actual Anime controls instead of trusting a stale stored preset ID.
+    if (!Object.hasOwn(src, 'animationMode') && IMAGE_FIELDS.every(key => settings[key] === FSRX.PRESETS.anime[key])) {
+      settings.animationMode = FSRX.PRESETS.anime.animationMode;
+    }
     settings.preset = FSRX.matchPreset(settings);
     return settings;
   };
 
-  /** Copies only image controls into the active settings. */
+  /** Copies only preset controls into the active settings. */
   FSRX.applyPresetValues = (settings, preset) => FSRX.sanitizeSettings({ ...settings, ...presetValues(preset) });
 
   /** Applies a built-in preset's values on top of existing settings. */
@@ -235,7 +238,7 @@
   FSRX.SAVED_PRESETS_KEY = 'savedPresets';
   FSRX.PRESET_NAME_LIMIT = 48;
 
-  /** Returns named snapshots with unique names and validated image controls. */
+  /** Returns named snapshots with unique names and validated preset controls. */
   FSRX.sanitizeSavedPresets = (raw) => {
     if (!Array.isArray(raw)) return [];
     const presets = new Map();
