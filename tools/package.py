@@ -29,12 +29,21 @@ def check_manifest(manifest: dict) -> list[str]:
     return problems
 
 
-def build_zip(version: str) -> Path:
+def release_manifest() -> dict:
+    """Remove development labels without changing the unpacked extension."""
+    manifest = json.loads((EXTENSION_DIR / "manifest.json").read_text(encoding="utf-8"))
+    for fields, key in ((manifest, "name"), (manifest["action"], "default_title")):
+        fields[key] = fields[key].replace(" (Dev)", "")
+    return manifest
+
+
+def build_zip(manifest: dict) -> Path:
     DIST_DIR.mkdir(exist_ok=True)
-    target = DIST_DIR / f"{PACKAGE_NAME}-{version}.zip"
+    target = DIST_DIR / f"{PACKAGE_NAME}-{manifest['version']}.zip"
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
         for path in sorted(EXTENSION_DIR.rglob("*")):
-            if path.is_file():
+            if path.is_file() and path != EXTENSION_DIR / "manifest.json":
                 archive.write(path, path.relative_to(EXTENSION_DIR).as_posix())
         for path in EXTRA_FILES:
             archive.write(path, path.name)
@@ -42,12 +51,12 @@ def build_zip(version: str) -> Path:
 
 
 def main() -> int:
-    manifest = json.loads((EXTENSION_DIR / "manifest.json").read_text(encoding="utf-8"))
+    manifest = release_manifest()
     problems = check_manifest(manifest)
     if problems:
         print("manifest.json exceeds Chrome Web Store limits:", *problems, sep="\n  ")
         return 1
-    target = build_zip(manifest["version"])
+    target = build_zip(manifest)
     print(f"{target.relative_to(ROOT)} ({target.stat().st_size / 1024:.0f} KiB)")
     return 0
 

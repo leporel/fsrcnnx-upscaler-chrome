@@ -71,6 +71,8 @@
       this.destroyed = false;
       this.hasPicture = true;
       this.lastResult = null;
+      // Renderer.process reuses its result object, so retain the previous flag separately.
+      this.wasModelApplied = false;
       this.lastLayout = null;
       this.processKey = '';
       this.frameCallbackId = 0;
@@ -407,6 +409,9 @@
         split: this.overlay.shaderSplit,
       });
       this.lastLayout = layout;
+      const { modelApplied } = this.lastResult;
+      if (modelApplied && !this.wasModelApplied) this.announce();
+      this.wasModelApplied = modelApplied;
     }
 
     render(newFrame) {
