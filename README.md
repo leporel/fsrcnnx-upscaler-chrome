@@ -150,6 +150,23 @@ FG2 не успевает, расширение пробует FG2s. Текущ�
 ткань и фон в движении. Если видео дёргается, проверьте время кадра в HUD
 и выберите более быструю модель.
 
+### Сравнение моделей на одном кадре
+
+Слева — фрагмент [исходного кадра](tools/preview/test.png), справа — тот же участок после увеличения всего кадра в 2 раза.
+Обе половины увеличены для просмотра без сглаживания. Резкость, подавление ореолов и оба эффекта зерна отключены.
+
+| Модель | A · Исходник │ B · Результат |
+| --- | --- |
+| FSRCNNX 8 | ![Исходник и FSRCNNX 8](tools/preview/comparisons/fsrcnnx-8.webp) |
+| FSRCNNX 16 | ![Исходник и FSRCNNX 16](tools/preview/comparisons/fsrcnnx-16.webp) |
+| FSRCNNX 16 Аниме | ![Исходник и FSRCNNX 16 Аниме](tools/preview/comparisons/fsrcnnx-16-anime.webp) |
+| LiveActionSR Balanced | ![Исходник и LiveActionSR Balanced](tools/preview/comparisons/liveactionsr-balanced.webp) |
+| LiveActionSR Quality | ![Исходник и LiveActionSR Quality](tools/preview/comparisons/liveactionsr-quality.webp) |
+| websr/cnn-xs | ![Исходник и websr/cnn-xs](tools/preview/comparisons/websr-cnn-xs.webp) |
+| websr/cnn-s | ![Исходник и websr/cnn-s](tools/preview/comparisons/websr-cnn-s.webp) |
+| websr/cnn-m | ![Исходник и websr/cnn-m](tools/preview/comparisons/websr-cnn-m.webp) |
+| anime4k/cnn-2x-m | ![Исходник и anime4k/cnn-2x-m](tools/preview/comparisons/anime4k-cnn-2x-m.webp) |
+| anime4k/cnn-2x-l | ![Исходник и anime4k/cnn-2x-l](tools/preview/comparisons/anime4k-cnn-2x-l.webp) |
 
 ## Ограничения
 

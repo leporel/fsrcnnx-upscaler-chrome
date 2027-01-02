@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname } from 'node:path';
@@ -19,7 +20,7 @@ const types = {
 };
 
 function isPreviewAsset(path) {
-  return path === page || path === 'test.png'
+  return path === page || path === 'tools/preview/test.png'
     || /^tools\/preview\/[\w-]+\.(mjs|css)$/.test(path)
     || /^tools\/preview\/models\/[\w-]+\.(glsl|json)$/.test(path)
     || weights.has(path)
@@ -53,8 +54,15 @@ const server = createServer(async (req, res) => {
   }
 });
 
-server.listen(0, '127.0.0.1', () => {
+export async function startPreview() {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const url = `http://127.0.0.1:${server.address().port}/${page}`;
+  return { server, url };
+}
+
+if (import.meta.main) {
+  const { url } = await startPreview();
   console.info(`Preview: ${url}  (Ctrl+C to stop)`);
   if (!process.argv.includes('--no-open')) openChrome(url);
-});
+}

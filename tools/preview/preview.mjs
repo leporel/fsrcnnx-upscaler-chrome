@@ -14,6 +14,7 @@ const a = new Panel('A', 'anime', invalidate, fail);
 const b = new Panel('B', 'art32', invalidate, fail);
 const still = document.createElement('canvas');
 const activeNetworks = new Set();
+const exporting = new URLSearchParams(location.search).has('export');
 let media;
 let mediaTime = 0;
 let url;
@@ -135,6 +136,7 @@ function enable(enabled) {
 }
 
 function invalidate() {
+  if (exporting) return;
   dirty = true;
   if (!busy && !scheduled) scheduled = requestAnimationFrame(render);
 }
@@ -159,7 +161,7 @@ function uploadFrame(width, height, snapshot) {
   return a.renderer.uploadVideo(still);
 }
 
-async function draw() {
+async function draw(capture) {
   const { videoWidth: srcW, videoHeight: srcH } = media;
   const frame = { srcW, srcH, mediaTime };
   const left = outputSize(a, srcW, srcH);
@@ -182,6 +184,12 @@ async function draw() {
     bitmap?.close();
   }
   if (url !== current) return;
+  if (capture) {
+    b.render(texture, frame, right);
+    // Copy before Chrome presents and clears the WebGPU canvas.
+    capture(b.canvas);
+    return;
+  }
   a.render(texture, frame, left);
   if (wall) await queue.onSubmittedWorkDone();
   b.render(texture, frame, right);
@@ -338,7 +346,7 @@ async function openMedia(blob) {
   }
   const image = new Image();
   const current = url;
-  image.src = current ?? '../test.png';
+  image.src = current ?? 'preview/test.png';
   try {
     await image.decode();
   } catch (error) {
@@ -378,6 +386,22 @@ byId('toggle').onclick = event => {
   event.target.setAttribute('aria-expanded', String(!panels.hidden));
   event.target.textContent = panels.hidden ? 'Show settings' : 'Hide settings';
 };
+
+export function comparisonSource() {
+  if (!exporting || media !== still) throw new Error(status.textContent);
+  const models = Array.from(b.controls.elements.model.options, option => option.value);
+  a.select('original');
+  b.select('original');
+  return { source: still, models: models.filter(id => id !== 'original') };
+}
+
+export async function renderComparison(model, capture) {
+  b.settings.model = model;
+  await prepareModels();
+  await draw(capture);
+  await a.renderer.device.queue.onSubmittedWorkDone();
+  if (status.classList.contains('error')) throw new Error(status.textContent);
+}
 
 try {
   await Promise.all([a.renderer.init(), b.renderer.init()]);
